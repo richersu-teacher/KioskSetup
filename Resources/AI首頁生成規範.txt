@@ -1,0 +1,1 @@
+請生成適合 Microsoft Edge Kiosk Public Browsing 的自包含 index.html。使用原生 HTML、CSS、JavaScript，資源全部內嵌（CSS/JS、Base64 圖片、內嵌 SVG、系統字型），不使用 CDN、React、Vite、外部建置工具或其他必需資源檔。網站入口使用靜態 a href 的 HTTP/HTTPS 連結，可用新分頁開啟以保留首頁；響應式版面需適應不同螢幕與顯示縮放。另列出首頁入口網址及已知需額外放行的登入、SSO、轉址網址。教師應於 Kiosk 實際測試服務。
