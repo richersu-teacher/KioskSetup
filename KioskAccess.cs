@@ -64,6 +64,8 @@ namespace KioskSetup
     {
         public const string ProfileId = "{8F4B2C10-6D3E-4A91-9E27-3C5B7A1D0E42}";
         public const string DefaultDisplayName = "LibraryKiosk";
+        public const string DefaultKioskFolderName = "Kiosk";
+        public const string WebsiteDirectoryName = "website";
         public const int DefaultIdleTimeoutMinutes = 15;
         public const int DefaultEdgeScalePercent = 0; // 0 = follow system
 
@@ -81,13 +83,131 @@ namespace KioskSetup
 
         public static string GetDefaultKioskDirectory()
         {
-            return Path.Combine(GetSystemDriveRoot(), "LibraryKiosk");
+            return Path.Combine(GetSystemDriveRoot(), DefaultKioskFolderName);
+        }
+
+        public static string GetWebsiteDirectory(string kioskDirectory)
+        {
+            return Path.Combine(Path.GetFullPath(kioskDirectory), WebsiteDirectoryName);
+        }
+
+        public static string GetHomepageFilePath(string kioskDirectory)
+        {
+            return Path.Combine(GetWebsiteDirectory(kioskDirectory), "index.html");
+        }
+
+        public static string GetHomepageFilePath(string kioskDirectory, string homepageMode)
+        {
+            return GetHomepageFilePath(kioskDirectory);
         }
 
         public static string GetHomepageFileUri(string kioskDirectory)
         {
-            string indexPath = Path.Combine(Path.GetFullPath(kioskDirectory), "index.html");
+            string indexPath = GetHomepageFilePath(kioskDirectory);
             return new Uri(indexPath).AbsoluteUri;
+        }
+
+        public static string GetHomepageFileUri(string kioskDirectory, string homepageMode)
+        {
+            return GetHomepageFileUri(kioskDirectory);
+        }
+
+        public static string GetWebsiteDirectoryUri(string kioskDirectory)
+        {
+            string websiteDir = GetWebsiteDirectory(kioskDirectory);
+            if (!websiteDir.EndsWith("\\", StringComparison.Ordinal) &&
+                !websiteDir.EndsWith("/", StringComparison.Ordinal))
+            {
+                websiteDir += Path.DirectorySeparatorChar;
+            }
+            string uri = new Uri(websiteDir).AbsoluteUri;
+            if (!uri.EndsWith("/", StringComparison.Ordinal))
+            {
+                uri += "/";
+            }
+            return uri;
+        }
+
+        public static string GetRequiredAllowlistRule(string kioskDirectory, string homepageMode)
+        {
+            string normalizedMode;
+            if (!KioskSettings.TryParseHomepageMode(homepageMode, out normalizedMode))
+            {
+                throw new ArgumentException("無效的首頁模式：" + (homepageMode ?? "<null>"), "homepageMode");
+            }
+            if (string.Equals(normalizedMode, KioskSettings.ModeWebsiteDirectory, StringComparison.Ordinal))
+            {
+                return GetWebsiteDirectoryUri(kioskDirectory);
+            }
+            return GetHomepageFileUri(kioskDirectory);
+        }
+
+        public static bool IsOfficialUnifiedStartUri(string kioskDirectory, string startUri)
+        {
+            if (string.IsNullOrWhiteSpace(startUri))
+            {
+                return false;
+            }
+            string effectiveDir = string.IsNullOrWhiteSpace(kioskDirectory)
+                ? GetDefaultKioskDirectory()
+                : kioskDirectory;
+            return AreStartupUrisEquivalent(startUri, GetHomepageFileUri(effectiveDir));
+        }
+
+        public static string DeriveRequiredAllowlistRuleForStartUri(
+            string kioskDirectory,
+            string startUri,
+            string persistedHomepageMode)
+        {
+            if (!IsOfficialUnifiedStartUri(kioskDirectory, startUri))
+            {
+                return null;
+            }
+
+            string normalizedMode;
+            if (!KioskSettings.TryParseHomepageMode(persistedHomepageMode, out normalizedMode))
+            {
+                return null;
+            }
+
+            string effectiveDir = string.IsNullOrWhiteSpace(kioskDirectory)
+                ? GetDefaultKioskDirectory()
+                : kioskDirectory;
+            return GetRequiredAllowlistRule(effectiveDir, normalizedMode);
+        }
+
+        public static bool AreStartupUrisEquivalent(string uriA, string uriB)
+        {
+            if (string.IsNullOrWhiteSpace(uriA) || string.IsNullOrWhiteSpace(uriB))
+            {
+                return false;
+            }
+
+            string a = uriA.Trim();
+            string b = uriB.Trim();
+
+            Uri parsedA;
+            Uri parsedB;
+            if (Uri.TryCreate(a, UriKind.Absolute, out parsedA) &&
+                Uri.TryCreate(b, UriKind.Absolute, out parsedB))
+            {
+                if (parsedA.IsFile && parsedB.IsFile)
+                {
+                    try
+                    {
+                        string pathA = Path.GetFullPath(parsedA.LocalPath);
+                        string pathB = Path.GetFullPath(parsedB.LocalPath);
+                        return string.Equals(pathA, pathB, StringComparison.OrdinalIgnoreCase);
+                    }
+                    catch
+                    {
+                        // Fall through to AbsoluteUri comparison.
+                    }
+                }
+                return string.Equals(parsedA.AbsoluteUri, parsedB.AbsoluteUri, StringComparison.OrdinalIgnoreCase);
+            }
+
+            return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
         }
 
         public static bool IsAdministrator()
@@ -483,6 +603,101 @@ namespace KioskSetup
                 // Ignore parse error.
             }
             return null;
+        }
+
+        /// <summary>
+        /// Parses the startup URI immediately following the exact --kiosk option in Edge arguments,
+        /// handling quoted/unquoted values without confusing --kiosk-idle-timeout-minutes or other flags.
+        /// </summary>
+        public static string ExtractKioskStartUrlFromArguments(string edgeArgs)
+        {
+            if (string.IsNullOrWhiteSpace(edgeArgs))
+            {
+                return null;
+            }
+
+            List<string> tokens = TokenizeCommandLineArguments(edgeArgs);
+            for (int i = 0; i < tokens.Count; i++)
+            {
+                string tok = tokens[i];
+                if (string.Equals(tok, "--kiosk", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (i + 1 < tokens.Count)
+                    {
+                        string next = tokens[i + 1];
+                        if (!string.IsNullOrWhiteSpace(next) && !next.StartsWith("--", StringComparison.Ordinal))
+                        {
+                            return ValidateAbsoluteStartUri(next);
+                        }
+                    }
+                    return null;
+                }
+                if (tok.StartsWith("--kiosk=", StringComparison.OrdinalIgnoreCase))
+                {
+                    string val = tok.Substring("--kiosk=".Length);
+                    return ValidateAbsoluteStartUri(val);
+                }
+            }
+            return null;
+        }
+
+        private static string ValidateAbsoluteStartUri(string rawCandidate)
+        {
+            if (string.IsNullOrWhiteSpace(rawCandidate))
+            {
+                return null;
+            }
+            string trimmed = rawCandidate.Trim();
+            Uri parsed;
+            if (!Uri.TryCreate(trimmed, UriKind.Absolute, out parsed))
+            {
+                return null;
+            }
+            return trimmed;
+        }
+
+        private static List<string> TokenizeCommandLineArguments(string commandLine)
+        {
+            List<string> tokens = new List<string>();
+            if (string.IsNullOrEmpty(commandLine))
+            {
+                return tokens;
+            }
+
+            StringBuilder current = new StringBuilder();
+            bool inQuotes = false;
+            bool hasToken = false;
+
+            for (int i = 0; i < commandLine.Length; i++)
+            {
+                char ch = commandLine[i];
+                if (ch == '"')
+                {
+                    inQuotes = !inQuotes;
+                    hasToken = true;
+                }
+                else if (char.IsWhiteSpace(ch) && !inQuotes)
+                {
+                    if (hasToken)
+                    {
+                        tokens.Add(current.ToString());
+                        current.Length = 0;
+                        hasToken = false;
+                    }
+                }
+                else
+                {
+                    current.Append(ch);
+                    hasToken = true;
+                }
+            }
+
+            if (hasToken)
+            {
+                tokens.Add(current.ToString());
+            }
+
+            return tokens;
         }
 
         public static int? ExtractIdleTimeoutFromArguments(string edgeArgs)
@@ -1224,7 +1439,9 @@ namespace KioskSetup
 
         public static void PrepareKioskDirectoryAcl(string directoryPath)
         {
+            LauncherManager.EnsurePathIsNotReparsePoint(directoryPath, "Kiosk 根目錄");
             Directory.CreateDirectory(directoryPath);
+            LauncherManager.EnsurePathIsNotReparsePoint(directoryPath, "Kiosk 根目錄");
 
             DirectorySecurity ds = new DirectorySecurity();
             ds.SetAccessRuleProtection(true, false);

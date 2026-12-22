@@ -297,10 +297,10 @@ namespace KioskSetup
                 int cchMaxLength);
         }
 
-        public static void ApplyPolicies(string userSid, IList<string> allowlist)
+        public static void ApplyPolicies(string userSid, string requiredLocalRule, IList<string> externalAllowlist)
         {
             ValidateSid(userSid);
-            List<string> cleaned = NormalizeAndValidateAllowlist(allowlist);
+            List<string> cleaned = NormalizeAndValidateAllowlist(requiredLocalRule, externalAllowlist);
 
             RunOnSta(delegate
             {
@@ -684,44 +684,47 @@ namespace KioskSetup
             return root.ValueCount > 0 || root.SubKeyCount > 0;
         }
 
-        internal static List<string> NormalizeAndValidateAllowlist(IList<string> allowlist)
+        internal static List<string> NormalizeAndValidateAllowlist(string requiredLocalRule, IList<string> externalAllowlist)
         {
-            if (allowlist == null || allowlist.Count == 0)
+            string reqErr;
+            if (!WhitelistManager.TryValidateRequiredLocalRule(requiredLocalRule, out reqErr))
             {
-                throw new ArgumentException("Allowlist must contain at least one entry.", "allowlist");
+                throw new ArgumentException("Invalid required local allowlist rule: " + (reqErr ?? "missing"), "requiredLocalRule");
             }
 
+            string trimmedRequired = requiredLocalRule.Trim();
             List<string> result = new List<string>();
             HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
-            for (int i = 0; i < allowlist.Count; i++)
+            seen.Add(trimmedRequired);
+            result.Add(trimmedRequired);
+
+            if (externalAllowlist != null)
             {
-                string raw = allowlist[i];
-                if (raw == null)
+                for (int i = 0; i < externalAllowlist.Count; i++)
                 {
-                    continue;
-                }
+                    string raw = externalAllowlist[i];
+                    if (raw == null)
+                    {
+                        throw new ArgumentException("Invalid external allowlist rule: 規則不可為 null。", "externalAllowlist");
+                    }
 
-                string trimmed = raw.Trim();
-                if (trimmed.Length == 0)
-                {
-                    continue;
-                }
+                    string trimmed = raw.Trim();
+                    if (trimmed.Length == 0)
+                    {
+                        throw new ArgumentException("Invalid external allowlist rule: 規則不可為空白。", "externalAllowlist");
+                    }
 
-                string syntaxErr;
-                if (!WhitelistManager.TryValidateRule(trimmed, out syntaxErr))
-                {
-                    throw new ArgumentException("Invalid allowlist rule: " + syntaxErr, "allowlist");
-                }
+                    string syntaxErr;
+                    if (!WhitelistManager.TryValidateExternalRule(trimmed, out syntaxErr))
+                    {
+                        throw new ArgumentException("Invalid external allowlist rule: " + syntaxErr, "externalAllowlist");
+                    }
 
-                if (seen.Add(trimmed))
-                {
-                    result.Add(trimmed);
+                    if (seen.Add(trimmed))
+                    {
+                        result.Add(trimmed);
+                    }
                 }
-            }
-
-            if (result.Count == 0)
-            {
-                throw new ArgumentException("Allowlist does not contain any non-empty entries.", "allowlist");
             }
 
             if (result.Count > MaxUrlListEntries)
@@ -729,7 +732,7 @@ namespace KioskSetup
                 throw new ArgumentException(
                     string.Format("Allowlist has {0} entries, exceeding Microsoft Edge limit of {1}.",
                         result.Count, MaxUrlListEntries),
-                    "allowlist");
+                    "externalAllowlist");
             }
 
             return result;

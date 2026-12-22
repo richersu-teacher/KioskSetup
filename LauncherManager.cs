@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.IO.Compression;
 using System.Net;
 using System.Reflection;
 using System.Text;
@@ -9,6 +10,22 @@ using System.Text.RegularExpressions;
 
 namespace KioskSetup
 {
+    public enum WebsiteImportSourceKind
+    {
+        None,
+        Folder,
+        ZipFile
+    }
+
+    public sealed class WebsiteImportValidation
+    {
+        public WebsiteImportSourceKind SourceKind { get; set; }
+        public string SourcePath { get; set; }
+        public string ZipRootPrefix { get; set; }
+        public int FileCount { get; set; }
+        public int DirectoryCount { get; set; }
+    }
+
     public sealed class HtmlImportAnalysis
     {
         public string SourcePath { get; set; }
@@ -97,7 +114,12 @@ namespace KioskSetup
             {
                 return text.Trim();
             }
-            return "請生成適合 Microsoft Edge Kiosk Public Browsing 的自包含 index.html。";
+            return
+                "請生成適合 Microsoft Edge Kiosk Public Browsing 的本地首頁，可選擇以下任一種形式：\r\n" +
+                "1. 自包含單頁 HTML（index.html）：CSS/JS/SVG/Base64 圖片全部內嵌，無外部相依。\r\n" +
+                "2. 完整本地網站（資料夾或 ZIP，入口為根 index.html）：各子頁、圖片、PDF、影片及其他本地素材使用相對路徑。\r\n" +
+                "兩種形式皆請另行獨立交付一份 whitelist.txt（放在 HTML／網站資料夾或 ZIP 之外並列，勿包入 ZIP 或網站資料夾內），每行一筆所需的明確 http:// 或 https:// 規則（涵蓋子頁、動態連結、轉址與外部資源，勿使用 * 或任意廣泛萬用規則）。\r\n" +
+                "提醒：KioskSetup 匯入時僅掃描入口 index.html 的可辨識靜態外部連結，不會自動掃描其他子頁；請由教師於「白名單管理」手動匯入 whitelist.txt、確認並套用，並於 Kiosk 實機測試。";
         }
 
         public static string GetEmbeddedTemplateHtml()
@@ -259,24 +281,936 @@ namespace KioskSetup
 
         public static void WriteTemplateHomepage(string kioskDirectory, KioskSettings settings)
         {
-            Directory.CreateDirectory(kioskDirectory);
+            if (string.IsNullOrWhiteSpace(kioskDirectory))
+            {
+                throw new ArgumentException("目標 Kiosk 目錄不可為空。", "kioskDirectory");
+            }
             string html = GenerateTemplateHtml(settings);
-            string indexPath = Path.Combine(kioskDirectory, "index.html");
+            string fullDir = NormalizeDirNoTrailingSep(kioskDirectory);
+            EnsurePathIsNotReparsePoint(fullDir, "Kiosk 根目錄");
+            Directory.CreateDirectory(fullDir);
+            string websiteDir = KioskAccess.GetWebsiteDirectory(fullDir);
+            if (File.Exists(websiteDir))
+            {
+                throw new IOException("目標網站路徑 website 為檔案而非資料夾，無法寫入首頁：" + websiteDir);
+            }
+            EnsurePathIsNotReparsePoint(websiteDir, "網站目錄 website");
+            Directory.CreateDirectory(websiteDir);
+            string indexPath = Path.Combine(websiteDir, "index.html");
+            EnsurePathIsNotReparsePoint(indexPath, "首頁檔案 website\\index.html");
             File.WriteAllText(indexPath, html, new UTF8Encoding(false));
         }
 
-        public static void CopyCustomHtmlVerbatim(string sourceHtmlPath, string kioskDirectory)
+        public static void DeployTemplateHomepage(string kioskDirectory, KioskSettings settings)
+        {
+            string html = GenerateTemplateHtml(settings);
+            ReplaceWebsiteWithStaging(kioskDirectory, delegate(string stagingDir, string stagingPrefix)
+            {
+                string destIndex = Path.GetFullPath(Path.Combine(stagingDir, "index.html"));
+                EnsureWithinStaging(destIndex, stagingPrefix);
+                File.WriteAllText(destIndex, html, new UTF8Encoding(false));
+            });
+        }
+
+        public static void DeployCustomHtmlHomepage(string sourceHtmlPath, string kioskDirectory)
         {
             if (string.IsNullOrWhiteSpace(sourceHtmlPath) || !File.Exists(sourceHtmlPath))
             {
                 throw new FileNotFoundException("找不到要匯入的 HTML 檔案。", sourceHtmlPath);
             }
-            Directory.CreateDirectory(kioskDirectory);
-            string destPath = Path.Combine(kioskDirectory, "index.html");
-            if (!string.Equals(Path.GetFullPath(sourceHtmlPath), Path.GetFullPath(destPath), StringComparison.OrdinalIgnoreCase))
+            string fullSource = Path.GetFullPath(sourceHtmlPath);
+            EnsurePathIsNotReparsePoint(fullSource, "來源 HTML 檔案");
+
+            ReplaceWebsiteWithStaging(kioskDirectory, delegate(string stagingDir, string stagingPrefix)
             {
-                File.Copy(sourceHtmlPath, destPath, true);
+                string destIndex = Path.GetFullPath(Path.Combine(stagingDir, "index.html"));
+                EnsureWithinStaging(destIndex, stagingPrefix);
+                using (FileStream input = new FileStream(fullSource, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (FileStream output = new FileStream(destIndex, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    input.CopyTo(output);
+                }
+            });
+        }
+
+        public static void EnsurePathIsNotReparsePoint(string path, string description)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return;
             }
+            if ((Directory.Exists(path) || File.Exists(path)) && IsReparsePoint(path))
+            {
+                throw new IOException(string.Format(
+                    "偵測到{0}為符號連結或目錄連接點，基於安全考量已拒絕操作：{1}",
+                    string.IsNullOrEmpty(description) ? "目標路徑" : description,
+                    path));
+            }
+        }
+
+        public static bool HasValidWebsiteEntry(string kioskDirectory)
+        {
+            if (string.IsNullOrWhiteSpace(kioskDirectory))
+            {
+                return false;
+            }
+            string fullDir = Path.GetFullPath(kioskDirectory);
+            if (!Directory.Exists(fullDir) || IsReparsePoint(fullDir))
+            {
+                return false;
+            }
+            string websiteDir = KioskAccess.GetWebsiteDirectory(fullDir);
+            if (!Directory.Exists(websiteDir) || IsReparsePoint(websiteDir))
+            {
+                return false;
+            }
+            string indexPath = Path.Combine(websiteDir, "index.html");
+            return File.Exists(indexPath) && !IsReparsePoint(indexPath);
+        }
+
+        /// <summary>
+        /// Inspects whether the Kiosk root directory is blank (non-existent or verified empty)
+        /// or contains any files/subdirectories. Unreadable directories or reparse points are never treated as empty.
+        /// </summary>
+        public static void InspectKioskDirectoryContent(
+            string kioskDirectory,
+            out bool isEmpty,
+            out bool hasAnyContent,
+            out string error)
+        {
+            isEmpty = false;
+            hasAnyContent = true;
+            error = null;
+
+            if (string.IsNullOrWhiteSpace(kioskDirectory))
+            {
+                error = "未指定 Kiosk 目錄。";
+                return;
+            }
+
+            try
+            {
+                string fullDir = NormalizeDirNoTrailingSep(kioskDirectory);
+                if (File.Exists(fullDir))
+                {
+                    error = "Kiosk 根路徑為檔案而非資料夾：" + fullDir;
+                    return;
+                }
+                if (!Directory.Exists(fullDir))
+                {
+                    isEmpty = true;
+                    hasAnyContent = false;
+                    return;
+                }
+                if (IsReparsePoint(fullDir))
+                {
+                    error = "偵測到 Kiosk 根目錄為符號連結或目錄連接點：" + fullDir;
+                    return;
+                }
+
+                string[] entries = Directory.GetFileSystemEntries(fullDir);
+                if (entries.Length == 0)
+                {
+                    isEmpty = true;
+                    hasAnyContent = false;
+                }
+                else
+                {
+                    isEmpty = false;
+                    hasAnyContent = true;
+                }
+            }
+            catch (Exception ex)
+            {
+                isEmpty = false;
+                hasAnyContent = true;
+                error = ex.Message;
+            }
+        }
+
+        public static bool IsReparsePoint(string path)
+        {
+            FileAttributes attrs = File.GetAttributes(path);
+            return (attrs & FileAttributes.ReparsePoint) != 0;
+        }
+
+        public static WebsiteImportValidation ValidateWebsiteFolderSource(string sourceFolderPath, string kioskDirectory)
+        {
+            if (string.IsNullOrWhiteSpace(sourceFolderPath))
+            {
+                throw new ArgumentException("請選擇要匯入的網站資料夾。", "sourceFolderPath");
+            }
+            string fullSource = NormalizeDirNoTrailingSep(sourceFolderPath);
+            if (!Directory.Exists(fullSource))
+            {
+                throw new DirectoryNotFoundException("找不到選取的網站資料夾：" + fullSource);
+            }
+            if (IsReparsePoint(fullSource))
+            {
+                throw new InvalidOperationException("來源資料夾為目錄連接點或符號連結，基於安全考量已拒絕匯入：" + fullSource);
+            }
+
+            if (!string.IsNullOrWhiteSpace(kioskDirectory))
+            {
+                string fullKiosk = NormalizeDirNoTrailingSep(kioskDirectory);
+                string fullWebsite = NormalizeDirNoTrailingSep(KioskAccess.GetWebsiteDirectory(kioskDirectory));
+                if (IsSameOrSubPath(fullSource, fullWebsite) ||
+                    IsSameOrSubPath(fullWebsite, fullSource) ||
+                    string.Equals(fullSource, fullKiosk, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException(
+                        "來源資料夾與目標網站目錄相同或互相包含。若要直接編輯已匯入網站，請開啟網站資料夾管理，無須重新匯入。");
+                }
+            }
+
+            string rootIndex = Path.Combine(fullSource, "index.html");
+            if (!File.Exists(rootIndex))
+            {
+                throw new FileNotFoundException(
+                    "選取的資料夾根目錄找不到 index.html。請選擇直接包含 index.html 的網站根目錄。",
+                    rootIndex);
+            }
+            if (IsReparsePoint(rootIndex))
+            {
+                throw new InvalidOperationException("來源 index.html 為符號連結，已拒絕匯入。");
+            }
+
+            int fileCount = 0;
+            int dirCount = 0;
+            HashSet<string> seenRelPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            ValidateFolderTreeRecursive(fullSource, fullSource, seenRelPaths, ref fileCount, ref dirCount);
+
+            WebsiteImportValidation result = new WebsiteImportValidation();
+            result.SourceKind = WebsiteImportSourceKind.Folder;
+            result.SourcePath = fullSource;
+            result.ZipRootPrefix = string.Empty;
+            result.FileCount = fileCount;
+            result.DirectoryCount = dirCount;
+            return result;
+        }
+
+        public static WebsiteImportValidation ValidateWebsiteZipSource(string zipFilePath)
+        {
+            return ValidateWebsiteZipSource(zipFilePath, null);
+        }
+
+        public static WebsiteImportValidation ValidateWebsiteZipSource(string zipFilePath, string kioskDirectory)
+        {
+            if (string.IsNullOrWhiteSpace(zipFilePath))
+            {
+                throw new ArgumentException("請選擇要匯入的 ZIP 壓縮檔。", "zipFilePath");
+            }
+            string fullZip = Path.GetFullPath(zipFilePath);
+            if (!File.Exists(fullZip))
+            {
+                throw new FileNotFoundException("找不到選取的 ZIP 壓縮檔。", fullZip);
+            }
+            if (IsReparsePoint(fullZip))
+            {
+                throw new InvalidOperationException("選取的 ZIP 壓縮檔為符號連結，基於安全考量已拒絕匯入。");
+            }
+
+            if (!string.IsNullOrWhiteSpace(kioskDirectory))
+            {
+                string fullWebsite = NormalizeDirNoTrailingSep(KioskAccess.GetWebsiteDirectory(kioskDirectory));
+                string zipDir = Path.GetDirectoryName(fullZip);
+                if (!string.IsNullOrEmpty(zipDir) && IsSameOrSubPath(zipDir, fullWebsite))
+                {
+                    throw new InvalidOperationException(
+                        "來源 ZIP 壓縮檔位於即將置換的 website 目錄內，請先將 ZIP 移至其他資料夾後再匯入。");
+                }
+            }
+
+            List<ParsedZipEntry> parsedEntries = new List<ParsedZipEntry>();
+            using (ZipArchive archive = ZipFile.OpenRead(fullZip))
+            {
+                for (int i = 0; i < archive.Entries.Count; i++)
+                {
+                    ZipArchiveEntry entry = archive.Entries[i];
+                    EnsureZipEntryNotLink(entry);
+                    ParsedZipEntry parsed = ParseAndValidateZipEntryName(entry.FullName);
+                    parsedEntries.Add(parsed);
+                }
+            }
+
+            bool hasAnyFile = false;
+            bool hasRootIndex = false;
+            HashSet<string> topSegments = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string firstTopSegment = null;
+
+            for (int i = 0; i < parsedEntries.Count; i++)
+            {
+                ParsedZipEntry pe = parsedEntries[i];
+                if (pe.Segments.Length == 0)
+                {
+                    continue;
+                }
+                if (topSegments.Add(pe.Segments[0]) && firstTopSegment == null)
+                {
+                    firstTopSegment = pe.Segments[0];
+                }
+                if (!pe.IsDirectory)
+                {
+                    hasAnyFile = true;
+                    if (pe.Segments.Length == 1 &&
+                        string.Equals(pe.Segments[0], "index.html", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasRootIndex = true;
+                    }
+                }
+            }
+
+            if (!hasAnyFile)
+            {
+                throw new InvalidOperationException("ZIP 壓縮檔中沒有任何檔案。");
+            }
+
+            int stripCount = 0;
+            string zipRootPrefix = string.Empty;
+            if (hasRootIndex)
+            {
+                stripCount = 0;
+                zipRootPrefix = string.Empty;
+            }
+            else if (topSegments.Count == 1 && !string.IsNullOrEmpty(firstTopSegment))
+            {
+                bool hasSingleWrapperIndex = false;
+                for (int i = 0; i < parsedEntries.Count; i++)
+                {
+                    ParsedZipEntry pe = parsedEntries[i];
+                    if (!pe.IsDirectory && pe.Segments.Length == 1)
+                    {
+                        throw new InvalidOperationException(
+                            "ZIP 壓縮檔頂層包含與外包資料夾同名的檔案，存在路徑衝突，已拒絕匯入：" + pe.Segments[0]);
+                    }
+                    if (!pe.IsDirectory &&
+                        pe.Segments.Length == 2 &&
+                        string.Equals(pe.Segments[1], "index.html", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasSingleWrapperIndex = true;
+                    }
+                }
+                if (!hasSingleWrapperIndex)
+                {
+                    throw new InvalidOperationException(
+                        "ZIP 壓縮檔的唯一外包資料夾內找不到 index.html。請確認網站根目錄直接包含 index.html 後重新壓縮。");
+                }
+                stripCount = 1;
+                zipRootPrefix = firstTopSegment + "/";
+            }
+            else
+            {
+                throw new InvalidOperationException(
+                    "ZIP 壓縮檔根目錄找不到 index.html（僅接受入口直接位於壓縮根目錄，或僅有一層外包資料夾且其內直接包含 index.html 的格式）。請重新壓縮後再匯入。");
+            }
+
+            HashSet<string> fileRelPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> dirRelPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            for (int i = 0; i < parsedEntries.Count; i++)
+            {
+                ParsedZipEntry pe = parsedEntries[i];
+                if (pe.Segments.Length <= stripCount)
+                {
+                    continue;
+                }
+
+                int remaining = pe.Segments.Length - stripCount;
+                string[] relSegs = new string[remaining];
+                Array.Copy(pe.Segments, stripCount, relSegs, 0, remaining);
+                string relPath = string.Join("/", relSegs);
+
+                if (pe.IsDirectory)
+                {
+                    dirRelPaths.Add(relPath);
+                    AddParentDirectoryPaths(relSegs, relSegs.Length - 1, dirRelPaths);
+                }
+                else
+                {
+                    if (!fileRelPaths.Add(relPath))
+                    {
+                        throw new InvalidOperationException("ZIP 壓縮檔包含大小寫重複或覆寫衝突的檔案路徑：" + relPath);
+                    }
+                    AddParentDirectoryPaths(relSegs, relSegs.Length - 1, dirRelPaths);
+                }
+            }
+
+            foreach (string fileRel in fileRelPaths)
+            {
+                if (dirRelPaths.Contains(fileRel))
+                {
+                    throw new InvalidOperationException("ZIP 壓縮檔包含同名的檔案與資料夾衝突：" + fileRel);
+                }
+            }
+
+            WebsiteImportValidation result = new WebsiteImportValidation();
+            result.SourceKind = WebsiteImportSourceKind.ZipFile;
+            result.SourcePath = fullZip;
+            result.ZipRootPrefix = zipRootPrefix;
+            result.FileCount = fileRelPaths.Count;
+            result.DirectoryCount = dirRelPaths.Count;
+            return result;
+        }
+
+        public static void DeployWebsiteFromSource(WebsiteImportValidation validation, string kioskDirectory)
+        {
+            if (validation == null || validation.SourceKind == WebsiteImportSourceKind.None)
+            {
+                throw new ArgumentException("未提供有效的本地網站來源。", "validation");
+            }
+            if (string.IsNullOrWhiteSpace(kioskDirectory))
+            {
+                throw new ArgumentException("目標 Kiosk 目錄不可為空。", "kioskDirectory");
+            }
+
+            string fullKiosk = NormalizeDirNoTrailingSep(kioskDirectory);
+
+            // Re-validate source before touching existing website directory.
+            WebsiteImportValidation verified = validation.SourceKind == WebsiteImportSourceKind.Folder
+                ? ValidateWebsiteFolderSource(validation.SourcePath, fullKiosk)
+                : ValidateWebsiteZipSource(validation.SourcePath, fullKiosk);
+
+            ReplaceWebsiteWithStaging(fullKiosk, delegate(string stagingDir, string stagingPrefix)
+            {
+                if (verified.SourceKind == WebsiteImportSourceKind.Folder)
+                {
+                    CopyFolderTreeToStaging(verified.SourcePath, stagingDir, stagingPrefix);
+                }
+                else
+                {
+                    ExtractZipToStaging(verified, stagingDir, stagingPrefix);
+                }
+            });
+        }
+
+        private static void ReplaceWebsiteWithStaging(string kioskDirectory, Action<string, string> populateStaging)
+        {
+            if (string.IsNullOrWhiteSpace(kioskDirectory))
+            {
+                throw new ArgumentException("目標 Kiosk 目錄不可為空。", "kioskDirectory");
+            }
+
+            string fullKiosk = NormalizeDirNoTrailingSep(kioskDirectory);
+            if (File.Exists(fullKiosk))
+            {
+                throw new IOException("目標 Kiosk 根路徑為檔案而非資料夾：" + fullKiosk);
+            }
+            if (!Directory.Exists(fullKiosk))
+            {
+                Directory.CreateDirectory(fullKiosk);
+            }
+            EnsurePathIsNotReparsePoint(fullKiosk, "目標 Kiosk 目錄");
+
+            string websiteDir = KioskAccess.GetWebsiteDirectory(fullKiosk);
+            if (File.Exists(websiteDir))
+            {
+                throw new IOException("目標網站路徑 website 為檔案而非資料夾，無法置換：" + websiteDir);
+            }
+            if (Directory.Exists(websiteDir))
+            {
+                EnsureNoReparsePointsInTree(websiteDir);
+            }
+
+            string stagingDir = Path.Combine(fullKiosk, ".website_staging_" + Guid.NewGuid().ToString("N").Substring(0, 12));
+            string stagingPrefix = stagingDir + Path.DirectorySeparatorChar;
+
+            try
+            {
+                Directory.CreateDirectory(stagingDir);
+                populateStaging(stagingDir, stagingPrefix);
+
+                string stagedIndex = Path.Combine(stagingDir, "index.html");
+                if (!File.Exists(stagedIndex) || IsReparsePoint(stagedIndex))
+                {
+                    throw new FileNotFoundException("網站暫存準備完成後找不到有效入口 index.html。", stagedIndex);
+                }
+
+                if (Directory.Exists(websiteDir))
+                {
+                    SafeDeleteDirectoryTree(websiteDir);
+                }
+
+                Directory.Move(stagingDir, websiteDir);
+            }
+            finally
+            {
+                if (Directory.Exists(stagingDir))
+                {
+                    try
+                    {
+                        SafeDeleteDirectoryTree(stagingDir);
+                    }
+                    catch
+                    {
+                        // Best-effort cleanup of one-shot staging directory.
+                    }
+                }
+            }
+        }
+
+        public static void SafeClearDirectoryContents(string directoryPath)
+        {
+            if (string.IsNullOrWhiteSpace(directoryPath))
+            {
+                throw new ArgumentException("目標目錄不可為空。", "directoryPath");
+            }
+
+            string fullDir = NormalizeDirNoTrailingSep(directoryPath);
+            string driveRoot = NormalizeDirNoTrailingSep(Path.GetPathRoot(fullDir));
+            if (string.Equals(fullDir, driveRoot, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("基於安全考量，拒絕清空磁碟根目錄：" + fullDir);
+            }
+            if (File.Exists(fullDir))
+            {
+                throw new IOException("目標路徑為檔案而非資料夾：" + fullDir);
+            }
+            if (!Directory.Exists(fullDir))
+            {
+                throw new DirectoryNotFoundException("找不到目標 Kiosk 根目錄，無法確認存在並保留根目錄：" + fullDir);
+            }
+
+            EnsurePathIsNotReparsePoint(fullDir, "Kiosk 根目錄");
+            EnsureNoReparsePointsInTree(fullDir);
+
+            string[] files = Directory.GetFiles(fullDir);
+            for (int i = 0; i < files.Length; i++)
+            {
+                if (IsReparsePoint(files[i]))
+                {
+                    throw new IOException("偵測到不安全的符號連結檔案，已停止刪除：" + files[i]);
+                }
+                File.Delete(files[i]);
+            }
+
+            string[] subDirs = Directory.GetDirectories(fullDir);
+            for (int i = 0; i < subDirs.Length; i++)
+            {
+                DeleteDirectoryTreeNoFollow(subDirs[i]);
+            }
+
+            if (!Directory.Exists(fullDir) || IsReparsePoint(fullDir))
+            {
+                throw new IOException("清空後無法確認目標根目錄存在且安全：" + fullDir);
+            }
+            if (Directory.GetFileSystemEntries(fullDir).Length != 0)
+            {
+                throw new IOException("清空作業完成後目錄仍殘留未刪除項目：" + fullDir);
+            }
+        }
+
+        public static void EnsureNoReparsePointsInTree(string directoryPath)
+        {
+            if (string.IsNullOrWhiteSpace(directoryPath) || !Directory.Exists(directoryPath))
+            {
+                return;
+            }
+            if (IsReparsePoint(directoryPath))
+            {
+                throw new IOException("偵測到不安全的目錄連接點或符號連結，已停止操作：" + directoryPath);
+            }
+
+            string[] files = Directory.GetFiles(directoryPath);
+            for (int i = 0; i < files.Length; i++)
+            {
+                if (IsReparsePoint(files[i]))
+                {
+                    throw new IOException("偵測到不安全的符號連結檔案，已停止操作：" + files[i]);
+                }
+            }
+
+            string[] subDirs = Directory.GetDirectories(directoryPath);
+            for (int i = 0; i < subDirs.Length; i++)
+            {
+                EnsureNoReparsePointsInTree(subDirs[i]);
+            }
+        }
+
+        public static void SafeDeleteDirectoryTree(string directoryPath)
+        {
+            if (string.IsNullOrWhiteSpace(directoryPath) || !Directory.Exists(directoryPath))
+            {
+                return;
+            }
+            EnsureNoReparsePointsInTree(directoryPath);
+            DeleteDirectoryTreeNoFollow(directoryPath);
+        }
+
+        private static void DeleteDirectoryTreeNoFollow(string directoryPath)
+        {
+            if (IsReparsePoint(directoryPath))
+            {
+                throw new IOException("偵測到不安全的目錄連接點或符號連結，已停止刪除：" + directoryPath);
+            }
+
+            string[] files = Directory.GetFiles(directoryPath);
+            for (int i = 0; i < files.Length; i++)
+            {
+                if (IsReparsePoint(files[i]))
+                {
+                    throw new IOException("偵測到不安全的符號連結檔案，已停止刪除：" + files[i]);
+                }
+                File.Delete(files[i]);
+            }
+
+            string[] subDirs = Directory.GetDirectories(directoryPath);
+            for (int i = 0; i < subDirs.Length; i++)
+            {
+                DeleteDirectoryTreeNoFollow(subDirs[i]);
+            }
+
+            Directory.Delete(directoryPath, false);
+        }
+
+        private static void ValidateFolderTreeRecursive(
+            string rootSource,
+            string currentDir,
+            HashSet<string> seenRelPaths,
+            ref int fileCount,
+            ref int dirCount)
+        {
+            string[] subDirs = Directory.GetDirectories(currentDir);
+            for (int i = 0; i < subDirs.Length; i++)
+            {
+                string sub = subDirs[i];
+                if (IsReparsePoint(sub))
+                {
+                    throw new InvalidOperationException("來源網站內含目錄連接點或符號連結，已拒絕匯入：" + sub);
+                }
+                string name = Path.GetFileName(sub);
+                ValidatePathSegment(name, sub);
+                string rel = GetRelativeSubPath(rootSource, sub);
+                if (!seenRelPaths.Add("D:" + rel))
+                {
+                    throw new InvalidOperationException("來源網站包含路徑衝突：" + rel);
+                }
+                dirCount++;
+                ValidateFolderTreeRecursive(rootSource, sub, seenRelPaths, ref fileCount, ref dirCount);
+            }
+
+            string[] files = Directory.GetFiles(currentDir);
+            for (int i = 0; i < files.Length; i++)
+            {
+                string file = files[i];
+                if (IsReparsePoint(file))
+                {
+                    throw new InvalidOperationException("來源網站內含符號連結檔案，已拒絕匯入：" + file);
+                }
+                string name = Path.GetFileName(file);
+                ValidatePathSegment(name, file);
+                string rel = GetRelativeSubPath(rootSource, file);
+                if (!seenRelPaths.Add("F:" + rel))
+                {
+                    throw new InvalidOperationException("來源網站包含路徑衝突：" + rel);
+                }
+                fileCount++;
+            }
+        }
+
+        private static void CopyFolderTreeToStaging(string sourceDir, string targetDir, string stagingPrefix)
+        {
+            if (IsReparsePoint(sourceDir))
+            {
+                throw new InvalidOperationException("來源資料夾為目錄連接點或符號連結，已拒絕複製：" + sourceDir);
+            }
+
+            string[] files = Directory.GetFiles(sourceDir);
+            for (int i = 0; i < files.Length; i++)
+            {
+                string srcFile = files[i];
+                if (IsReparsePoint(srcFile))
+                {
+                    throw new InvalidOperationException("來源檔案為符號連結，已拒絕複製：" + srcFile);
+                }
+                string name = Path.GetFileName(srcFile);
+                ValidatePathSegment(name, srcFile);
+                string destFile = Path.GetFullPath(Path.Combine(targetDir, name));
+                EnsureWithinStaging(destFile, stagingPrefix);
+                using (FileStream input = new FileStream(srcFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (FileStream output = new FileStream(destFile, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    input.CopyTo(output);
+                }
+            }
+
+            string[] subDirs = Directory.GetDirectories(sourceDir);
+            for (int i = 0; i < subDirs.Length; i++)
+            {
+                string srcSub = subDirs[i];
+                if (IsReparsePoint(srcSub))
+                {
+                    throw new InvalidOperationException("來源子目錄為目錄連接點或符號連結，已拒絕複製：" + srcSub);
+                }
+                string name = Path.GetFileName(srcSub);
+                ValidatePathSegment(name, srcSub);
+                string destSub = Path.GetFullPath(Path.Combine(targetDir, name));
+                EnsureWithinStaging(destSub, stagingPrefix);
+                Directory.CreateDirectory(destSub);
+                CopyFolderTreeToStaging(srcSub, destSub, stagingPrefix);
+            }
+        }
+
+        private static void ExtractZipToStaging(WebsiteImportValidation verified, string stagingDir, string stagingPrefix)
+        {
+            int stripCount = string.IsNullOrEmpty(verified.ZipRootPrefix) ? 0 : 1;
+            using (ZipArchive archive = ZipFile.OpenRead(verified.SourcePath))
+            {
+                for (int i = 0; i < archive.Entries.Count; i++)
+                {
+                    ZipArchiveEntry entry = archive.Entries[i];
+                    EnsureZipEntryNotLink(entry);
+                    ParsedZipEntry parsed = ParseAndValidateZipEntryName(entry.FullName);
+                    if (parsed.Segments.Length <= stripCount)
+                    {
+                        continue;
+                    }
+
+                    int remaining = parsed.Segments.Length - stripCount;
+                    string destPath = stagingDir;
+                    for (int s = 0; s < remaining; s++)
+                    {
+                        destPath = Path.Combine(destPath, parsed.Segments[stripCount + s]);
+                    }
+                    string fullDest = Path.GetFullPath(destPath);
+                    EnsureWithinStaging(fullDest, stagingPrefix);
+
+                    if (parsed.IsDirectory)
+                    {
+                        Directory.CreateDirectory(fullDest);
+                    }
+                    else
+                    {
+                        string parentDir = Path.GetDirectoryName(fullDest);
+                        if (!string.IsNullOrEmpty(parentDir))
+                        {
+                            Directory.CreateDirectory(parentDir);
+                        }
+                        using (Stream input = entry.Open())
+                        using (FileStream output = new FileStream(fullDest, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        {
+                            input.CopyTo(output);
+                        }
+                    }
+                }
+            }
+        }
+
+        private static void EnsureZipEntryNotLink(ZipArchiveEntry entry)
+        {
+            if (entry == null)
+            {
+                return;
+            }
+            int extAttr = entry.ExternalAttributes;
+            int unixFileType = (extAttr >> 16) & 0xF000;
+            if (unixFileType == 0xA000)
+            {
+                throw new InvalidOperationException(
+                    "ZIP 壓縮檔包含可辨識的符號連結項目（Unix symlink），基於安全考量已拒絕匯入：" + entry.FullName);
+            }
+            int winAttrs = extAttr & 0xFFFF;
+            if ((winAttrs & (int)FileAttributes.ReparsePoint) != 0)
+            {
+                throw new InvalidOperationException(
+                    "ZIP 壓縮檔包含可辨識的 Windows 連結點／符號連結項目，基於安全考量已拒絕匯入：" + entry.FullName);
+            }
+        }
+
+        private static void EnsureWithinStaging(string fullDestPath, string stagingPrefix)
+        {
+            if (!fullDestPath.StartsWith(stagingPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("偵測到越界寫入路徑，已中止匯入：" + fullDestPath);
+            }
+        }
+
+        private sealed class ParsedZipEntry
+        {
+            public string[] Segments;
+            public bool IsDirectory;
+        }
+
+        private static ParsedZipEntry ParseAndValidateZipEntryName(string rawFullName)
+        {
+            if (string.IsNullOrEmpty(rawFullName))
+            {
+                throw new InvalidOperationException("ZIP 壓縮檔包含空白項目路徑。");
+            }
+            if (rawFullName.IndexOf('\0') >= 0 || rawFullName.IndexOf(':') >= 0)
+            {
+                throw new InvalidOperationException("ZIP 壓縮檔包含不合法或含磁碟代號的路徑：" + rawFullName);
+            }
+            if (rawFullName.StartsWith("/", StringComparison.Ordinal) ||
+                rawFullName.StartsWith("\\", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("ZIP 壓縮檔包含絕對路徑或 UNC 路徑，已拒絕匯入：" + rawFullName);
+            }
+
+            string normalized = rawFullName.Replace('\\', '/');
+            bool isDir = normalized.EndsWith("/", StringComparison.Ordinal);
+            string trimmed = isDir ? normalized.TrimEnd('/') : normalized;
+            if (trimmed.Length == 0)
+            {
+                ParsedZipEntry emptyDir = new ParsedZipEntry();
+                emptyDir.Segments = new string[0];
+                emptyDir.IsDirectory = true;
+                return emptyDir;
+            }
+
+            string[] segs = trimmed.Split('/');
+            for (int i = 0; i < segs.Length; i++)
+            {
+                ValidatePathSegment(segs[i], rawFullName);
+            }
+
+            ParsedZipEntry parsed = new ParsedZipEntry();
+            parsed.Segments = segs;
+            parsed.IsDirectory = isDir;
+            return parsed;
+        }
+
+        private static readonly HashSet<string> ReservedWindowsNames = new HashSet<string>(
+            new string[]
+            {
+                "CON", "PRN", "AUX", "NUL",
+                "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+                "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+            },
+            StringComparer.OrdinalIgnoreCase);
+
+        private static void ValidatePathSegment(string segment, string originalPath)
+        {
+            if (string.IsNullOrEmpty(segment) || segment == "." || segment == "..")
+            {
+                throw new InvalidOperationException("偵測到不安全或含路徑穿越（..）的項目：" + originalPath);
+            }
+            if (segment.EndsWith(" ", StringComparison.Ordinal) || segment.EndsWith(".", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("偵測到尾端含空白或句點的非法名稱：" + originalPath);
+            }
+            char[] invalidChars = Path.GetInvalidFileNameChars();
+            if (segment.IndexOfAny(invalidChars) >= 0)
+            {
+                throw new InvalidOperationException("偵測到含非法字元的檔名或目錄名：" + originalPath);
+            }
+            int dotIdx = segment.IndexOf('.');
+            string baseName = dotIdx >= 0 ? segment.Substring(0, dotIdx) : segment;
+            if (ReservedWindowsNames.Contains(baseName))
+            {
+                throw new InvalidOperationException("偵測到 Windows 保留裝置名稱，已拒絕匯入：" + originalPath);
+            }
+        }
+
+        private static void AddParentDirectoryPaths(string[] segments, int parentCount, HashSet<string> dirSet)
+        {
+            if (parentCount <= 0)
+            {
+                return;
+            }
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < parentCount; i++)
+            {
+                if (i > 0) sb.Append('/');
+                sb.Append(segments[i]);
+                dirSet.Add(sb.ToString());
+            }
+        }
+
+        private static string NormalizeDirNoTrailingSep(string path)
+        {
+            string full = Path.GetFullPath(path);
+            if (full.Length > 3 && (full.EndsWith("\\", StringComparison.Ordinal) || full.EndsWith("/", StringComparison.Ordinal)))
+            {
+                full = full.TrimEnd('\\', '/');
+            }
+            return full;
+        }
+
+        private static bool IsSameOrSubPath(string candidate, string baseDir)
+        {
+            string c = NormalizeDirNoTrailingSep(candidate);
+            string b = NormalizeDirNoTrailingSep(baseDir);
+            if (string.Equals(c, b, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            string bPrefix = b.EndsWith("\\", StringComparison.Ordinal) ? b : (b + "\\");
+            return c.StartsWith(bPrefix, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string GetRelativeSubPath(string rootDir, string childPath)
+        {
+            string r = NormalizeDirNoTrailingSep(rootDir);
+            string rPrefix = r.EndsWith("\\", StringComparison.Ordinal) ? r : (r + "\\");
+            string fullChild = Path.GetFullPath(childPath);
+            if (fullChild.StartsWith(rPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return fullChild.Substring(rPrefix.Length).Replace('\\', '/');
+            }
+            return fullChild.Replace('\\', '/');
+        }
+
+        /// <summary>
+        /// Analyzes ONLY the verified entry index.html of a local website folder or ZIP archive.
+        /// Uses the exact ZipRootPrefix obtained from ValidateWebsiteZipSource (never EndsWith or first match).
+        /// Does NOT recursively scan subpages or execute JavaScript.
+        /// </summary>
+        public static HtmlImportAnalysis AnalyzeWebsiteEntry(WebsiteImportValidation validation)
+        {
+            if (validation == null || validation.SourceKind == WebsiteImportSourceKind.None)
+            {
+                throw new ArgumentException("未提供有效的本地網站來源。", "validation");
+            }
+
+            if (validation.SourceKind == WebsiteImportSourceKind.Folder)
+            {
+                string fullFolder = NormalizeDirNoTrailingSep(validation.SourcePath);
+                if (!Directory.Exists(fullFolder) || IsReparsePoint(fullFolder))
+                {
+                    throw new DirectoryNotFoundException("找不到或無法安全存取網站資料夾：" + fullFolder);
+                }
+                string entryPath = Path.Combine(fullFolder, "index.html");
+                if (!File.Exists(entryPath))
+                {
+                    throw new FileNotFoundException("網站資料夾根目錄找不到入口 index.html。", entryPath);
+                }
+                EnsurePathIsNotReparsePoint(entryPath, "網站入口 index.html");
+                return AnalyzeCustomHtmlFile(entryPath);
+            }
+
+            string fullZip = Path.GetFullPath(validation.SourcePath);
+            if (!File.Exists(fullZip))
+            {
+                throw new FileNotFoundException("找不到選取的 ZIP 壓縮檔。", fullZip);
+            }
+            EnsurePathIsNotReparsePoint(fullZip, "網站 ZIP 壓縮檔");
+
+            string expectedEntryPath = (validation.ZipRootPrefix ?? string.Empty) + "index.html";
+            using (ZipArchive archive = ZipFile.OpenRead(fullZip))
+            {
+                for (int i = 0; i < archive.Entries.Count; i++)
+                {
+                    ZipArchiveEntry entry = archive.Entries[i];
+                    EnsureZipEntryNotLink(entry);
+                    string normalized = (entry.FullName ?? string.Empty).Replace('\\', '/');
+                    if (normalized.EndsWith("/", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+                    if (string.Equals(normalized, expectedEntryPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        ParseAndValidateZipEntryName(entry.FullName);
+                        using (Stream stream = entry.Open())
+                        using (StreamReader reader = new StreamReader(stream, Encoding.UTF8))
+                        {
+                            string html = reader.ReadToEnd();
+                            return AnalyzeCustomHtmlContent(html, fullZip + " -> " + expectedEntryPath);
+                        }
+                    }
+                }
+            }
+
+            throw new FileNotFoundException("無法於 ZIP 驗證入口位置讀取 index.html：" + expectedEntryPath, fullZip);
         }
 
         /// <summary>

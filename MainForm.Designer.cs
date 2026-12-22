@@ -109,8 +109,23 @@ namespace KioskSetup
         private RadioButton rdoModeTemplate;
         private Panel pnlModeCustomCard;
         private RadioButton rdoModeCustomHtml;
+        private Panel pnlModeWebsiteCard;
+        private RadioButton rdoModeWebsite;
+        private Label lblModeReplaceWarning;
         private Panel pnlTemplateSection;
         private Panel pnlCustomSection;
+        private Panel pnlWebsiteSection;
+        private Panel cardSharedAiPrompt;
+        private Button btnImportWebsiteFolder;
+        private Button btnImportWebsiteZip;
+        private Button btnOpenWebsiteDir;
+        private Button btnClearPendingWebsite;
+        private Label lblWebsiteEntryPath;
+        private Panel pnlWebsiteStatusBanner;
+        private Label lblWebsiteStatus;
+        private ListBox lstWebsiteConfirmedRules;
+        private Button btnRemoveWebsiteRule;
+        private TextBox txtWebsiteWarnings;
 
         private TextBox txtHpTitle;
         private TextBox txtHpSubtitle;
@@ -132,6 +147,7 @@ namespace KioskSetup
 
         private Label lblCustomHtmlStatus;
         private Button btnImportCustomHtml;
+        private Button btnClearPendingCustomHtml;
         private ListBox lstCustomConfirmedRules;
         private Button btnRemoveCustomRule;
         private TextBox txtCustomWarnings;
@@ -141,6 +157,7 @@ namespace KioskSetup
 
         // Page 3: Whitelist Management (top-to-bottom stacked: Collapsible Derived -> Manual -> Final)
         private Button btnWhitelistHelp;
+        private Button btnImportWhitelistTxt;
         private Panel pnlDerivedCard;
         private Panel pnlDerivedHeader;
         private Label lblDerivedHeaderTitle;
@@ -331,7 +348,7 @@ namespace KioskSetup
             this.lblFooterHint.Padding = new Padding(0, 0, 12, 0);
             this.lblFooterHint.ForeColor = ColSecondary;
             this.lblFooterHint.Font = this.footerIdleFont;
-            this.lblFooterHint.Text = "「僅儲存設定」只會保存設定檔；點選「套用設定」才會寫入這台電腦。";
+            this.lblFooterHint.Text = "日常切換模式或重匯來源選 C（或設計頁更新首頁）會同步更新首頁與白名單、不重寫 AA；首次啟用、清空後或變更瀏覽器設定請選 D。";
 
             this.pnlFooter.Controls.Add(this.lblFooterHint);
             this.pnlFooter.Controls.Add(this.pnlFooterBusyBar);
@@ -458,7 +475,7 @@ namespace KioskSetup
         private void BuildOverviewPage()
         {
             this.pageOverview = CreatePageContainer();
-            TableLayoutPanel stack = CreatePageStack(4);
+            TableLayoutPanel stack = CreatePageStack(5);
 
             // Row 0: Header + Refresh button
             Panel pnlTop = new Panel();
@@ -700,7 +717,26 @@ namespace KioskSetup
             this.pnlStatusCard.Controls.Add(tlpStatusHead);
             stack.Controls.Add(this.pnlStatusCard, 0, 2);
 
-            // Row 3: Quick-jump configuration summary cards
+            // Row 3: Prominent full-logout reminder banner
+            Panel pnlLogoutReminder = new Panel();
+            pnlLogoutReminder.Dock = DockStyle.Fill;
+            pnlLogoutReminder.AutoSize = true;
+            pnlLogoutReminder.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            pnlLogoutReminder.BackColor = ColWarnBg;
+            pnlLogoutReminder.Padding = new Padding(14, 10, 14, 10);
+            pnlLogoutReminder.Margin = new Padding(0, 0, 0, 14);
+            AddBoxBorder(pnlLogoutReminder, ColWarnBorder);
+
+            Label lblLogoutReminder = new Label();
+            lblLogoutReminder.Dock = DockStyle.Top;
+            lblLogoutReminder.AutoSize = true;
+            lblLogoutReminder.ForeColor = ColWarn;
+            lblLogoutReminder.Font = new Font("Microsoft JhengHei UI", 10.25F, FontStyle.Bold, GraphicsUnit.Point, 136);
+            lblLogoutReminder.Text = "操作提醒：進行 Kiosk 設定、更新或解除前，強烈建議先完整登出 Kiosk 帳號，而非僅切換使用者。";
+            pnlLogoutReminder.Controls.Add(lblLogoutReminder);
+            stack.Controls.Add(pnlLogoutReminder, 0, 3);
+
+            // Row 4: Quick-jump configuration summary cards
             Panel pnlQuickSection = new Panel();
             pnlQuickSection.Dock = DockStyle.Fill;
             pnlQuickSection.AutoSize = true;
@@ -731,7 +767,7 @@ namespace KioskSetup
 
             pnlQuickSection.Controls.Add(tlpQuick);
             pnlQuickSection.Controls.Add(lblQuickTitle);
-            stack.Controls.Add(pnlQuickSection, 0, 3);
+            stack.Controls.Add(pnlQuickSection, 0, 4);
 
             this.pageOverview.Controls.Add(stack);
         }
@@ -743,7 +779,7 @@ namespace KioskSetup
         {
             this.pageHomepage = CreatePageContainer();
             this.pageHomepage.Visible = false;
-            TableLayoutPanel stack = CreatePageStack(3);
+            TableLayoutPanel stack = CreatePageStack(5);
 
             // Row 0: Title + Update homepage & open folder buttons + guidance
             Panel pnlTop = new Panel();
@@ -766,11 +802,11 @@ namespace KioskSetup
             flpRight.Controls.Add(this.btnOpenKioskDir);
             flpRight.Controls.Add(this.btnUpdateHomepage);
 
-            pnlTop.Controls.Add(CreatePageTitleBlock("首頁設計", "更新後，請開啟資料夾並雙擊 index.html 查看首頁。"));
+            pnlTop.Controls.Add(CreatePageTitleBlock("首頁設計", "可選擇內建範本、自訂 HTML 或完整本地網站；更新後可開啟資料夾查看。"));
             pnlTop.Controls.Add(flpRight);
             stack.Controls.Add(pnlTop, 0, 0);
 
-            // Row 1: Compact Mode Selector Card (NO permanent small descriptions, larger radio text!)
+            // Row 1: Compact Mode Selector Card (3 mutually exclusive homepage sources)
             Panel pnlModeCard = CreateCardPanel(new Padding(14, 10, 14, 10));
             pnlModeCard.AutoSize = false;
             pnlModeCard.Height = 68;
@@ -778,22 +814,44 @@ namespace KioskSetup
 
             TableLayoutPanel tlpModes = new TableLayoutPanel();
             tlpModes.Dock = DockStyle.Fill;
-            tlpModes.ColumnCount = 2;
+            tlpModes.ColumnCount = 3;
             tlpModes.RowCount = 1;
-            tlpModes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
-            tlpModes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            tlpModes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33F));
+            tlpModes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33F));
+            tlpModes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.34F));
             tlpModes.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
 
-            this.pnlModeTemplateCard = CreateCompactModeCard("內建範本（推薦）", true, out this.rdoModeTemplate, new Padding(0, 0, 8, 0));
-            this.pnlModeCustomCard = CreateCompactModeCard("匯入自訂網頁 (HTML)", false, out this.rdoModeCustomHtml, new Padding(8, 0, 0, 0));
+            this.pnlModeTemplateCard = CreateCompactModeCard("內建範本（推薦）", true, out this.rdoModeTemplate, new Padding(0, 0, 6, 0));
+            this.pnlModeCustomCard = CreateCompactModeCard("匯入自訂網頁 (HTML)", false, out this.rdoModeCustomHtml, new Padding(4, 0, 4, 0));
+            this.pnlModeWebsiteCard = CreateCompactModeCard("完整本地網站", false, out this.rdoModeWebsite, new Padding(6, 0, 0, 0));
 
             tlpModes.Controls.Add(this.pnlModeTemplateCard, 0, 0);
             tlpModes.Controls.Add(this.pnlModeCustomCard, 1, 0);
+            tlpModes.Controls.Add(this.pnlModeWebsiteCard, 2, 0);
 
             pnlModeCard.Controls.Add(tlpModes);
             stack.Controls.Add(pnlModeCard, 0, 1);
 
-            // Row 2: Mode body container
+            // Row 2: Permanent red replacement warning directly below the 3 mode options (never hides)
+            Panel pnlReplaceWarn = new Panel();
+            pnlReplaceWarn.Dock = DockStyle.Fill;
+            pnlReplaceWarn.AutoSize = true;
+            pnlReplaceWarn.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            pnlReplaceWarn.BackColor = ColDangerBg;
+            pnlReplaceWarn.Padding = new Padding(14, 9, 14, 9);
+            pnlReplaceWarn.Margin = new Padding(0, 0, 0, 12);
+            AddBoxBorder(pnlReplaceWarn, ColDangerBorder);
+
+            this.lblModeReplaceWarning = new Label();
+            this.lblModeReplaceWarning.Dock = DockStyle.Top;
+            this.lblModeReplaceWarning.AutoSize = true;
+            this.lblModeReplaceWarning.ForeColor = ColDanger;
+            this.lblModeReplaceWarning.Font = new Font("Microsoft JhengHei UI", 10.5F, FontStyle.Bold, GraphicsUnit.Point, 136);
+            this.lblModeReplaceWarning.Text = "切換首頁模式或重新匯入首頁來源時，將清除 website 內所有原有檔案，請先自行備份。";
+            pnlReplaceWarn.Controls.Add(this.lblModeReplaceWarning);
+            stack.Controls.Add(pnlReplaceWarn, 0, 2);
+
+            // Row 3: Mode body container
             Panel pnlModeBody = new Panel();
             pnlModeBody.Dock = DockStyle.Fill;
             pnlModeBody.AutoSize = true;
@@ -935,18 +993,31 @@ namespace KioskSetup
             pnlImpBar.Padding = new Padding(12, 7, 12, 7);
             AddBoxBorder(pnlImpBar, ColInputBorder);
 
-            this.btnImportCustomHtml = MakePrimaryButton("選擇網頁檔並匯入...", 176, 36);
-            this.btnImportCustomHtml.Dock = DockStyle.Right;
+            FlowLayoutPanel flpCustomBtns = new FlowLayoutPanel();
+            flpCustomBtns.Dock = DockStyle.Right;
+            flpCustomBtns.AutoSize = true;
+            flpCustomBtns.WrapContents = false;
+            flpCustomBtns.FlowDirection = FlowDirection.RightToLeft;
+
+            this.btnImportCustomHtml = MakePrimaryButton("選擇網頁檔...", 146, 36);
+            this.btnImportCustomHtml.Margin = new Padding(8, 0, 0, 0);
+
+            this.btnClearPendingCustomHtml = MakeSecondaryButton("取消暫選檔案", 124, 36);
+            this.btnClearPendingCustomHtml.Margin = new Padding(0);
+            this.btnClearPendingCustomHtml.Visible = false;
+
+            flpCustomBtns.Controls.Add(this.btnImportCustomHtml);
+            flpCustomBtns.Controls.Add(this.btnClearPendingCustomHtml);
 
             this.lblCustomHtmlStatus = new Label();
             this.lblCustomHtmlStatus.Dock = DockStyle.Fill;
             this.lblCustomHtmlStatus.TextAlign = ContentAlignment.MiddleLeft;
             this.lblCustomHtmlStatus.AutoEllipsis = true;
             this.lblCustomHtmlStatus.ForeColor = ColText;
-            this.lblCustomHtmlStatus.Text = "尚未匯入自訂網頁檔。請選擇單一 .html 檔案（原樣複製為 index.html）。";
+            this.lblCustomHtmlStatus.Text = "尚未選擇自訂網頁檔。請選擇單一 .html 檔案（更新後將部署為 website\\index.html）。";
 
             pnlImpBar.Controls.Add(this.lblCustomHtmlStatus);
-            pnlImpBar.Controls.Add(this.btnImportCustomHtml);
+            pnlImpBar.Controls.Add(flpCustomBtns);
 
             TableLayoutPanel tlpCustomBody = new TableLayoutPanel();
             tlpCustomBody.Dock = DockStyle.Top;
@@ -963,7 +1034,7 @@ namespace KioskSetup
             pnlRuleHead.Dock = DockStyle.Fill;
             pnlRuleHead.Margin = new Padding(0, 0, 8, 0);
             Label lblConfTitle = new Label();
-            lblConfTitle.Text = "已確認的網頁白名單規則";
+            lblConfTitle.Text = "已確認的候選白名單規則";
             lblConfTitle.AutoSize = true;
             lblConfTitle.Font = new Font("Microsoft JhengHei UI", 10.5F, FontStyle.Bold, GraphicsUnit.Point, 136);
             lblConfTitle.Location = new Point(0, 4);
@@ -1010,11 +1081,177 @@ namespace KioskSetup
             cardImport.Controls.Add(pnlImpBar);
             cardImport.Controls.Add(lblImportTitle);
 
-            // AI Prompt card
-            Panel cardAi = CreateCardPanel(new Padding(16, 12, 16, 14));
+            this.pnlCustomSection.Controls.Add(cardImport);
+
+            // --- Complete Local Website Section ---
+            this.pnlWebsiteSection = new Panel();
+            this.pnlWebsiteSection.Dock = DockStyle.Top;
+            this.pnlWebsiteSection.AutoSize = true;
+            this.pnlWebsiteSection.Visible = false;
+
+            Panel cardWebsite = CreateCardPanel(new Padding(16, 14, 16, 16));
+
+            Label lblWebsiteTitle = new Label();
+            lblWebsiteTitle.Text = "匯入完整本地網站（資料夾／ZIP）";
+            lblWebsiteTitle.Dock = DockStyle.Top;
+            lblWebsiteTitle.Height = 28;
+            lblWebsiteTitle.Font = new Font("Microsoft JhengHei UI", 11.5F, FontStyle.Bold, GraphicsUnit.Point, 136);
+
+            FlowLayoutPanel flpWebsiteBtns = new FlowLayoutPanel();
+            flpWebsiteBtns.Dock = DockStyle.Top;
+            flpWebsiteBtns.AutoSize = true;
+            flpWebsiteBtns.WrapContents = true;
+            flpWebsiteBtns.Padding = new Padding(0, 8, 0, 10);
+
+            this.btnImportWebsiteFolder = MakePrimaryButton("匯入網站資料夾...", 164, 38);
+            this.btnImportWebsiteFolder.Margin = new Padding(0, 0, 10, 4);
+
+            this.btnImportWebsiteZip = MakePrimaryButton("匯入 ZIP...", 132, 38);
+            this.btnImportWebsiteZip.Margin = new Padding(0, 0, 10, 4);
+
+            this.btnOpenWebsiteDir = MakeSecondaryButton("開啟網站資料夾", 148, 38);
+            this.btnOpenWebsiteDir.Margin = new Padding(0, 0, 10, 4);
+            this.btnOpenWebsiteDir.Enabled = false;
+
+            this.btnClearPendingWebsite = MakeSecondaryButton("取消暫選來源", 132, 38);
+            this.btnClearPendingWebsite.Margin = new Padding(0, 0, 0, 4);
+            this.btnClearPendingWebsite.Visible = false;
+
+            flpWebsiteBtns.Controls.Add(this.btnImportWebsiteFolder);
+            flpWebsiteBtns.Controls.Add(this.btnImportWebsiteZip);
+            flpWebsiteBtns.Controls.Add(this.btnOpenWebsiteDir);
+            flpWebsiteBtns.Controls.Add(this.btnClearPendingWebsite);
+
+            this.lblWebsiteEntryPath = new Label();
+            this.lblWebsiteEntryPath.Text = "入口：website\\index.html（目錄白名單將自動放行整個 website 資料夾）";
+            this.lblWebsiteEntryPath.Dock = DockStyle.Top;
+            this.lblWebsiteEntryPath.AutoSize = true;
+            this.lblWebsiteEntryPath.Padding = new Padding(0, 0, 0, 10);
+            this.lblWebsiteEntryPath.ForeColor = ColSecondary;
+            this.lblWebsiteEntryPath.Font = new Font("Microsoft JhengHei UI", 10.25F, FontStyle.Regular, GraphicsUnit.Point, 136);
+
+            this.pnlWebsiteStatusBanner = new Panel();
+            this.pnlWebsiteStatusBanner.Dock = DockStyle.Top;
+            this.pnlWebsiteStatusBanner.AutoSize = true;
+            this.pnlWebsiteStatusBanner.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            this.pnlWebsiteStatusBanner.BackColor = ColSubtleBg;
+            this.pnlWebsiteStatusBanner.Padding = new Padding(14, 12, 14, 12);
+            AddBoxBorder(this.pnlWebsiteStatusBanner, ColInputBorder);
+
+            this.lblWebsiteStatus = new Label();
+            this.lblWebsiteStatus.Dock = DockStyle.Top;
+            this.lblWebsiteStatus.AutoSize = true;
+            this.lblWebsiteStatus.ForeColor = ColText;
+            this.lblWebsiteStatus.Font = new Font("Microsoft JhengHei UI", 10.5F, FontStyle.Regular, GraphicsUnit.Point, 136);
+            this.lblWebsiteStatus.Text = "尚未匯入本地網站。請選擇包含 index.html 的網站資料夾，或 ZIP 壓縮檔。";
+            this.pnlWebsiteStatusBanner.Controls.Add(this.lblWebsiteStatus);
+
+            TableLayoutPanel tlpWebsiteBody = new TableLayoutPanel();
+            tlpWebsiteBody.Dock = DockStyle.Top;
+            tlpWebsiteBody.ColumnCount = 2;
+            tlpWebsiteBody.RowCount = 2;
+            tlpWebsiteBody.Height = 186;
+            tlpWebsiteBody.Padding = new Padding(0, 12, 0, 0);
+            tlpWebsiteBody.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            tlpWebsiteBody.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            tlpWebsiteBody.RowStyles.Add(new RowStyle(SizeType.Absolute, 34F));
+            tlpWebsiteBody.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+
+            Panel pnlWebRuleHead = new Panel();
+            pnlWebRuleHead.Dock = DockStyle.Fill;
+            pnlWebRuleHead.Margin = new Padding(0, 0, 8, 0);
+            Label lblWebConfTitle = new Label();
+            lblWebConfTitle.Text = "已確認的候選白名單規則（僅分析入口 index.html）";
+            lblWebConfTitle.AutoSize = true;
+            lblWebConfTitle.Font = new Font("Microsoft JhengHei UI", 10.25F, FontStyle.Bold, GraphicsUnit.Point, 136);
+            lblWebConfTitle.Location = new Point(0, 4);
+            this.btnRemoveWebsiteRule = MakeSecondaryButton("移除選取", 90, 28);
+            this.btnRemoveWebsiteRule.Dock = DockStyle.Right;
+            pnlWebRuleHead.Controls.Add(lblWebConfTitle);
+            pnlWebRuleHead.Controls.Add(this.btnRemoveWebsiteRule);
+
+            Label lblWebWarnTitle = new Label();
+            lblWebWarnTitle.Text = "入口 index.html 外部／相對資源提示";
+            lblWebWarnTitle.Dock = DockStyle.Fill;
+            lblWebWarnTitle.TextAlign = ContentAlignment.MiddleLeft;
+            lblWebWarnTitle.Font = new Font("Microsoft JhengHei UI", 10.25F, FontStyle.Bold, GraphicsUnit.Point, 136);
+            lblWebWarnTitle.Margin = new Padding(8, 0, 0, 0);
+
+            this.lstWebsiteConfirmedRules = new ListBox();
+            this.lstWebsiteConfirmedRules.Dock = DockStyle.Fill;
+            this.lstWebsiteConfirmedRules.Margin = new Padding(0, 4, 8, 0);
+            this.lstWebsiteConfirmedRules.Font = new Font("Consolas", 10.5F);
+            this.lstWebsiteConfirmedRules.IntegralHeight = false;
+
+            this.txtWebsiteWarnings = new TextBox();
+            this.txtWebsiteWarnings.Dock = DockStyle.Fill;
+            this.txtWebsiteWarnings.Margin = new Padding(8, 4, 0, 0);
+            this.txtWebsiteWarnings.Multiline = true;
+            this.txtWebsiteWarnings.ReadOnly = true;
+            this.txtWebsiteWarnings.ScrollBars = ScrollBars.Vertical;
+            this.txtWebsiteWarnings.BackColor = ColSubtleBg;
+            this.txtWebsiteWarnings.Font = new Font("Microsoft JhengHei UI", 10F, FontStyle.Regular, GraphicsUnit.Point, 136);
+            this.txtWebsiteWarnings.Text = "匯入時僅分析入口 index.html 之靜態外部連結；其他子頁、動態連結、轉址或外部資源請於「白名單管理」手動補充或匯入 TXT。";
+
+            tlpWebsiteBody.Controls.Add(pnlWebRuleHead, 0, 0);
+            tlpWebsiteBody.Controls.Add(lblWebWarnTitle, 1, 0);
+            tlpWebsiteBody.Controls.Add(this.lstWebsiteConfirmedRules, 0, 1);
+            tlpWebsiteBody.Controls.Add(this.txtWebsiteWarnings, 1, 1);
+
+            cardWebsite.Controls.Add(tlpWebsiteBody);
+            cardWebsite.Controls.Add(this.pnlWebsiteStatusBanner);
+            cardWebsite.Controls.Add(this.lblWebsiteEntryPath);
+            cardWebsite.Controls.Add(flpWebsiteBtns);
+            cardWebsite.Controls.Add(lblWebsiteTitle);
+
+            Panel spWeb = new Panel();
+            spWeb.Dock = DockStyle.Top;
+            spWeb.Height = 12;
+
+            Panel cardWebsiteTips = new Panel();
+            cardWebsiteTips.Dock = DockStyle.Top;
+            cardWebsiteTips.AutoSize = true;
+            cardWebsiteTips.BackColor = ColSubtleBg;
+            cardWebsiteTips.Padding = new Padding(16, 12, 16, 12);
+            AddBoxBorder(cardWebsiteTips, ColBorder);
+
+            Label lblWebTipsTitle = new Label();
+            lblWebTipsTitle.Text = "本地網站使用與安全須知";
+            lblWebTipsTitle.Dock = DockStyle.Top;
+            lblWebTipsTitle.Height = 26;
+            lblWebTipsTitle.Font = new Font("Microsoft JhengHei UI", 11F, FontStyle.Bold, GraphicsUnit.Point, 136);
+
+            Label lblWebTipsBody = new Label();
+            lblWebTipsBody.Dock = DockStyle.Top;
+            lblWebTipsBody.AutoSize = true;
+            lblWebTipsBody.ForeColor = ColSecondary;
+            lblWebTipsBody.Font = new Font("Microsoft JhengHei UI", 10F, FontStyle.Regular, GraphicsUnit.Point, 136);
+            lblWebTipsBody.Padding = new Padding(0, 4, 0, 0);
+            lblWebTipsBody.Text =
+                "• 入口固定為網站根目錄的 index.html；ZIP 支援直接位於根目錄，或僅有一層外包資料夾且其內含 index.html。\r\n" +
+                "• 網站內子頁、圖片、CSS、JS、PDF 與 MP4 請使用相對路徑連結（例如 pages/intro.html、documents/guide.pdf），無須逐頁加入白名單。\r\n" +
+                "• 切換模式或重新匯入為完整置換整套 website 目錄，舊內容（含手動新增檔案）都會清除，請先自行備份；僅修改已匯入網站時直接開啟資料夾編輯即可。\r\n" +
+                "• 匯入時僅分析入口 index.html 的可辨識靜態外部 HTTP/HTTPS 連結，不掃描其他子頁或動態 JavaScript；其他子頁、轉址或外部資源請於「白名單管理」手動補充或匯入 whitelist.txt（請將 whitelist.txt 置於網站資料夾／ZIP 之外獨立管理）。網站目錄內檔案會全面開放瀏覽，請勿放入帳密或私密資料。";
+
+            cardWebsiteTips.Controls.Add(lblWebTipsBody);
+            cardWebsiteTips.Controls.Add(lblWebTipsTitle);
+
+            this.pnlWebsiteSection.Controls.Add(cardWebsiteTips);
+            this.pnlWebsiteSection.Controls.Add(spWeb);
+            this.pnlWebsiteSection.Controls.Add(cardWebsite);
+
+            pnlModeBody.Controls.Add(this.pnlTemplateSection);
+            pnlModeBody.Controls.Add(this.pnlCustomSection);
+            pnlModeBody.Controls.Add(this.pnlWebsiteSection);
+            stack.Controls.Add(pnlModeBody, 0, 3);
+
+            // Row 4: Shared AI Prompt card (visible for both Custom HTML and Complete Local Website modes)
+            this.cardSharedAiPrompt = CreateCardPanel(new Padding(16, 12, 16, 14));
+            this.cardSharedAiPrompt.Margin = new Padding(0, 12, 0, 0);
+            this.cardSharedAiPrompt.Visible = false;
 
             Label lblAiTitle = new Label();
-            lblAiTitle.Text = "AI 首頁生成提示稿";
+            lblAiTitle.Text = "AI 首頁生成提示稿（適用於自訂網頁 HTML 與完整本地網站）";
             lblAiTitle.Dock = DockStyle.Top;
             lblAiTitle.Height = 28;
             lblAiTitle.Font = new Font("Microsoft JhengHei UI", 11.5F, FontStyle.Bold, GraphicsUnit.Point, 136);
@@ -1036,20 +1273,9 @@ namespace KioskSetup
             flpAiBtns.Controls.Add(this.btnExportAiPrompt);
             flpAiBtns.Controls.Add(this.btnViewAiPrompt);
 
-            cardAi.Controls.Add(flpAiBtns);
-            cardAi.Controls.Add(lblAiTitle);
-
-            Panel spCust = new Panel();
-            spCust.Dock = DockStyle.Top;
-            spCust.Height = 12;
-
-            this.pnlCustomSection.Controls.Add(cardAi);
-            this.pnlCustomSection.Controls.Add(spCust);
-            this.pnlCustomSection.Controls.Add(cardImport);
-
-            pnlModeBody.Controls.Add(this.pnlTemplateSection);
-            pnlModeBody.Controls.Add(this.pnlCustomSection);
-            stack.Controls.Add(pnlModeBody, 0, 2);
+            this.cardSharedAiPrompt.Controls.Add(flpAiBtns);
+            this.cardSharedAiPrompt.Controls.Add(lblAiTitle);
+            stack.Controls.Add(this.cardSharedAiPrompt, 0, 4);
 
             this.pageHomepage.Controls.Add(stack);
         }
@@ -1107,7 +1333,7 @@ namespace KioskSetup
             flpDerLeft.Cursor = Cursors.Hand;
 
             this.lblDerivedHeaderTitle = new Label();
-            this.lblDerivedHeaderTitle.Text = "1. 從首頁自動加入";
+            this.lblDerivedHeaderTitle.Text = "1. 從首頁自動產生的候選規則";
             this.lblDerivedHeaderTitle.AutoSize = true;
             this.lblDerivedHeaderTitle.Font = new Font("Microsoft JhengHei UI", 11.5F, FontStyle.Bold, GraphicsUnit.Point, 136);
             this.lblDerivedHeaderTitle.ForeColor = ColText;
@@ -1152,26 +1378,39 @@ namespace KioskSetup
 
             Panel pnlManHead = new Panel();
             pnlManHead.Dock = DockStyle.Top;
-            pnlManHead.Height = 30;
+            pnlManHead.Height = 36;
 
             Label lblManTitle = new Label();
-            lblManTitle.Text = "2. 額外允許的網站（手動補充）";
+            lblManTitle.Text = "2. 額外允許的網站（手動補充／匯入 TXT）";
             lblManTitle.AutoSize = true;
             lblManTitle.Font = new Font("Microsoft JhengHei UI", 11.5F, FontStyle.Bold, GraphicsUnit.Point, 136);
-            lblManTitle.Location = new Point(0, 2);
+            lblManTitle.Location = new Point(0, 4);
+
+            FlowLayoutPanel flpManRight = new FlowLayoutPanel();
+            flpManRight.Dock = DockStyle.Right;
+            flpManRight.AutoSize = true;
+            flpManRight.WrapContents = false;
+            flpManRight.FlowDirection = FlowDirection.RightToLeft;
 
             this.lblManualCountBadge = CreateCountPill("1 筆", Color.FromArgb(238, 241, 246), ColSecondary);
-            this.lblManualCountBadge.Dock = DockStyle.Right;
+            this.lblManualCountBadge.Margin = new Padding(8, 3, 0, 0);
+
+            this.btnImportWhitelistTxt = MakeSecondaryButton("匯入 TXT...", 116, 30);
+            this.btnImportWhitelistTxt.Margin = new Padding(0, 1, 0, 0);
+
+            flpManRight.Controls.Add(this.lblManualCountBadge);
+            flpManRight.Controls.Add(this.btnImportWhitelistTxt);
 
             pnlManHead.Controls.Add(lblManTitle);
-            pnlManHead.Controls.Add(this.lblManualCountBadge);
+            pnlManHead.Controls.Add(flpManRight);
 
             Label lblManHint = new Label();
-            lblManHint.Text = "每行填寫一個網址；刪除首頁按鈕不會影響本清單。";
+            lblManHint.Text = "每行填寫一個明確的 http:// 或 https:// 規則；編輯或匯入 TXT 尚未套用至系統，刪除首頁按鈕或切換模式不會影響手動規則。";
             lblManHint.Dock = DockStyle.Top;
             lblManHint.Height = 26;
+            lblManHint.AutoEllipsis = true;
             lblManHint.ForeColor = ColSecondary;
-            lblManHint.Font = new Font("Microsoft JhengHei UI", 10F, FontStyle.Regular, GraphicsUnit.Point, 136);
+            lblManHint.Font = new Font("Microsoft JhengHei UI", 9.75F, FontStyle.Regular, GraphicsUnit.Point, 136);
 
             Panel pnlManualBoxWrap = new Panel();
             pnlManualBoxWrap.Dock = DockStyle.Fill;
@@ -1205,7 +1444,7 @@ namespace KioskSetup
             pnlFinalHead.Height = 34;
 
             Label lblFinalTitle = new Label();
-            lblFinalTitle.Text = "3. 最終允許清單（唯讀，含必要本機首頁）";
+            lblFinalTitle.Text = "3. 預計套用的白名單（唯讀，含必要本機規則與來源，尚未套用前不等於系統實況）";
             lblFinalTitle.AutoSize = true;
             lblFinalTitle.Font = new Font("Microsoft JhengHei UI", 11.5F, FontStyle.Bold, GraphicsUnit.Point, 136);
             lblFinalTitle.Location = new Point(0, 3);

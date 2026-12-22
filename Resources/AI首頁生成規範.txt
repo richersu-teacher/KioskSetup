@@ -1,1 +1,22 @@
-請生成適合 Microsoft Edge Kiosk Public Browsing 的自包含 index.html。使用原生 HTML、CSS、JavaScript，資源全部內嵌（CSS/JS、Base64 圖片、內嵌 SVG、系統字型），不使用 CDN、React、Vite、外部建置工具或其他必需資源檔。網站入口使用靜態 a href 的 HTTP/HTTPS 連結，可用新分頁開啟以保留首頁；響應式版面需適應不同螢幕與顯示縮放。另列出首頁入口網址及已知需額外放行的登入、SSO、轉址網址。教師應於 Kiosk 實際測試服務。
+請生成適合 Microsoft Edge Kiosk Public Browsing 使用的本地圖書館首頁，並依教師需求採用以下兩種形式之一：
+
+【形式一：自包含單頁 HTML（index.html）】
+- 單一 index.html 檔案，僅使用原生 HTML、CSS、JavaScript。
+- 所有樣式、腳本、圖示（內嵌 SVG 或 Base64 圖片）與字型（系統字型）全部內嵌，不使用 CDN、React、Vite、外部建置工具或其他外部必需檔案。
+- 網站入口使用靜態 <a href="https://..."> 的明確 HTTP/HTTPS 連結，建議以新分頁開啟（target="_blank" rel="noopener"）以保留首頁。
+- 響應式版面需適應不同螢幕解析度與 Edge 顯示縮放（100%–150%）。
+
+【形式二：完整本地網站（網站資料夾或 ZIP 壓縮檔）】
+- 入口固定為網站根目錄的 index.html；若打包為 ZIP，請直接將 index.html 放在 ZIP 根目錄，或僅包含唯一一層外包資料夾且其內直接包含 index.html。
+- 網站內的所有子頁、圖片、CSS、JS、PDF、MP4 及其他本地素材，一律使用相對路徑連結（例如 pages/intro.html、assets/logo.png、docs/guide.pdf），不使用絕對磁碟路徑或外部 CDN。
+- 本地網站資料夾內的所有檔案於完整網站模式皆可被學生瀏覽，請勿於資料夾內放入任何帳密、內部管理檔案或私密資料。
+
+【必要配套交付：獨立的 whitelist.txt】
+- 無論形式一或形式二，皆請額外交付一份 UTF-8 純文字檔 whitelist.txt，每行填寫一筆需要放行的明確 http:// 或 https:// 規則（例如 https://www.edu.tw、https://example.com/library/）。
+- 請涵蓋首頁與各子頁中會用到的所有外部連結、動態連結、登入／SSO 頁面、轉址目標網域與外部資源網域；請依實際需求精確列出，不要要求使用 * 或任意廣泛的萬用規則（如 https://* 或無協定網域）。
+- 重要：whitelist.txt 必須放在 HTML、網站資料夾或 ZIP「之外獨立交付」（例如 website.zip 與 whitelist.txt 並列），切勿放入網站資料夾或 ZIP 內部，以免影響 ZIP 外包入口辨識，或讓 whitelist.txt 被部署成網站可公開讀取的檔案。
+
+【使用提醒】
+- KioskSetup 匯入自訂 HTML 或完整本地網站時，僅會掃描入口 index.html 中可辨識的靜態外部 HTTP/HTTPS 連結，不會自動掃描其他子頁、不會執行 JavaScript，也不會自動搜尋或套用 whitelist.txt。
+- 教師須至 KioskSetup「白名單管理」手動點選「匯入 TXT」載入 whitelist.txt、檢視候選規則並執行套用。
+- 實際外部資源載入、轉址與頁面導覽受 Microsoft Edge 政策與實機環境影響，教師應於 Kiosk 實機完整測試所有功能。

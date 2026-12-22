@@ -153,17 +153,71 @@ namespace KioskSetup
 
         private static int CmdStatus(string[] args)
         {
-            string sidArg = GetOptionValue(args, "--sid");
-            string dir = GetOptionValue(args, "--dir") ?? KioskAccess.GetDefaultKioskDirectory();
+            bool sidSpecified;
+            string sidArg;
+            string optErr;
+            if (!TryParseOptionalValueOption(args, "--sid", out sidSpecified, out sidArg, out optErr))
+            {
+                Console.Error.WriteLine("ERROR: " + optErr);
+                return 2;
+            }
+
+            bool dirSpecified;
+            string dirArg;
+            if (!TryParseOptionalValueOption(args, "--dir", out dirSpecified, out dirArg, out optErr))
+            {
+                Console.Error.WriteLine("ERROR: " + optErr);
+                return 2;
+            }
+
+            string officialDir = KioskAccess.GetDefaultKioskDirectory();
+            string dir = dirSpecified ? dirArg : officialDir;
             string edgePath = KioskAccess.FindEdgeExecutablePath();
+            string settingsPath = KioskSettings.GetSettingsPath(dir);
+            KioskSettingsLoadResult candidateLoad = KioskSettings.LoadWithStatus(settingsPath);
+            KioskSettingsLoadResult officialLoad = dirSpecified
+                ? KioskSettings.LoadWithStatus(KioskSettings.GetSettingsPath(officialDir))
+                : candidateLoad;
+
+            bool officialEmpty;
+            bool officialHasContent;
+            string officialInspectErr;
+            LauncherManager.InspectKioskDirectoryContent(officialDir, out officialEmpty, out officialHasContent, out officialInspectErr);
 
             Console.WriteLine("OS: " + KioskAccess.GetWindowsVersionInfo().FormatSummary());
             Console.WriteLine("OS Raw: " + Environment.OSVersion.VersionString);
             Console.WriteLine("64-bit Process: " + Environment.Is64BitProcess);
             Console.WriteLine("IsAdministrator: " + KioskAccess.IsAdministrator());
             Console.WriteLine("SystemDriveRoot: " + KioskAccess.GetSystemDriveRoot());
-            Console.WriteLine("KioskDirectory: " + dir + " (Exists=" + Directory.Exists(dir) + ")");
-            Console.WriteLine("HomepageURI: " + KioskAccess.GetHomepageFileUri(dir));
+            Console.WriteLine("OfficialKioskDirectory: " + officialDir + " (Exists=" + Directory.Exists(officialDir) + ", Empty=" + officialEmpty + ")");
+            if (!string.IsNullOrEmpty(officialInspectErr))
+            {
+                Console.WriteLine("OfficialKioskDirectoryInspectError: " + officialInspectErr);
+            }
+            Console.WriteLine("KioskDirectory: " + dir + " (Exists=" + Directory.Exists(dir) + (dirSpecified ? ", CandidateOverride=True" : "") + ")");
+            Console.WriteLine("WebsiteIndexExists: " + LauncherManager.HasValidWebsiteEntry(dir));
+            Console.WriteLine("CandidateSettingsStatus: " + candidateLoad.Status);
+            if (candidateLoad.IsValid)
+            {
+                Console.WriteLine("CandidateSavedHomepageMode: " + candidateLoad.PersistedHomepageMode);
+                Console.WriteLine("CandidateHomepageURI: " + KioskAccess.GetHomepageFileUri(dir));
+                Console.WriteLine("CandidateRequiredAllowlistRule: " + KioskAccess.GetRequiredAllowlistRule(dir, candidateLoad.PersistedHomepageMode));
+            }
+            else if (candidateLoad.Status == KioskSettingsLoadStatus.NotFound)
+            {
+                Console.WriteLine("CandidateSavedHomepageMode: <NONE (no settings.json)>");
+                Console.WriteLine("CandidateHomepageURI: " + KioskAccess.GetHomepageFileUri(dir));
+                Console.WriteLine("CandidateRequiredAllowlistRule: <UNCONFIRMED (no valid saved mode)>");
+            }
+            else
+            {
+                Console.WriteLine("CandidateSavedHomepageMode: <INVALID: " + (candidateLoad.Error ?? "unknown") + ">");
+                Console.WriteLine("CandidateHomepageURI: " + KioskAccess.GetHomepageFileUri(dir));
+                Console.WriteLine("CandidateRequiredAllowlistRule: <UNCONFIRMED (invalid settings.json)>");
+            }
+            Console.WriteLine("OfficialSettingsStatus: " + officialLoad.Status +
+                (officialLoad.IsValid ? (" (" + officialLoad.PersistedHomepageMode + ")") :
+                (officialLoad.Status == KioskSettingsLoadStatus.Invalid ? (" (" + (officialLoad.Error ?? "invalid") + ")") : "")));
             Console.WriteLine("EdgePath: " + (edgePath ?? "<NOT FOUND>"));
 
             string targetSid = sidArg;
@@ -174,6 +228,22 @@ namespace KioskSetup
                 Console.WriteLine("[Assigned Access]");
                 KioskAccessResult aa = KioskAccess.Query();
                 PrintAccessResult(aa);
+                if (aa.Ok && aa.State == AssignedAccessState.ManagedByKioskSetup && !string.IsNullOrWhiteSpace(aa.ConfigurationXml))
+                {
+                    string liveArgs = KioskAccess.ExtractEdgeArgumentsFromXml(aa.ConfigurationXml);
+                    string liveStartUri = KioskAccess.ExtractKioskStartUrlFromArguments(liveArgs);
+                    bool matchesUnified = KioskAccess.IsOfficialUnifiedStartUri(officialDir, liveStartUri);
+                    string liveReqRule = KioskAccess.DeriveRequiredAllowlistRuleForStartUri(
+                        officialDir,
+                        liveStartUri,
+                        officialLoad.PersistedHomepageMode);
+                    Console.WriteLine("  LiveEdgeArguments: " + (liveArgs ?? "<none>"));
+                    Console.WriteLine("  LiveStartURI: " + (string.IsNullOrWhiteSpace(liveStartUri) ? "<UNPARSED>" : liveStartUri));
+                    Console.WriteLine("  LiveStartMatchesUnifiedEntry: " + matchesUnified);
+                    Console.WriteLine("  LiveRequiredAllowlistRule: " + (string.IsNullOrWhiteSpace(liveReqRule)
+                        ? "<CANNOT CONFIRM (requires unified start URI and valid official settings.json mode)>"
+                        : liveReqRule));
+                }
                 if (!aa.Ok || !aa.CleanupSucceeded)
                 {
                     exitCode = 1;
@@ -213,15 +283,31 @@ namespace KioskSetup
 
         private static int CmdRemove(string[] args)
         {
+            bool sidSpecified;
+            string sidArg;
+            string optErr;
+            if (!TryParseOptionalValueOption(args, "--sid", out sidSpecified, out sidArg, out optErr))
+            {
+                Console.Error.WriteLine("ERROR: " + optErr);
+                return 2;
+            }
+
+            bool dirSpecified;
+            string dirArg;
+            if (!TryParseOptionalValueOption(args, "--dir", out dirSpecified, out dirArg, out optErr))
+            {
+                Console.Error.WriteLine("ERROR: " + optErr);
+                return 2;
+            }
+
             if (!KioskAccess.IsAdministrator())
             {
                 Console.Error.WriteLine("ERROR: 'remove' must be run as Administrator.");
                 return 1;
             }
 
-            string sidArg = GetOptionValue(args, "--sid");
             bool removeFiles = HasFlag(args, "--remove-files");
-            string dir = GetOptionValue(args, "--dir") ?? KioskAccess.GetDefaultKioskDirectory();
+            string dir = dirSpecified ? dirArg : KioskAccess.GetDefaultKioskDirectory();
 
             KioskRemoveOptions options = new KioskRemoveOptions();
             options.KioskDirectory = dir;
@@ -241,6 +327,13 @@ namespace KioskSetup
                 Console.WriteLine("RemovedAllowlist: " + res.PolicyRemoveResult.RemovedAllowlist);
                 Console.WriteLine("HasOtherPoliciesRemaining: " + res.PolicyRemoveResult.HasOtherPoliciesRemaining);
                 Console.WriteLine("SavedWithAddFlag: " + res.PolicyRemoveResult.SavedWithAddFlag);
+            }
+            if (removeFiles && res.NativeRemoveSucceeded)
+            {
+                Console.WriteLine("DeletedFilesCount: " + res.DeletedFiles.Count);
+                Console.WriteLine("DeletedWebsiteDirectory: " + res.DeletedWebsiteDirectory);
+                Console.WriteLine("DeletedEmptyDirectory: " + res.DeletedEmptyDirectory);
+                Console.WriteLine("DeletedShortcut: " + res.DeletedShortcut);
             }
             if (res.NativeRemoveSucceeded && res.DataCleanupFailed)
             {
@@ -343,16 +436,64 @@ namespace KioskSetup
             return false;
         }
 
-        private static string GetOptionValue(string[] args, string option)
+        private static bool TryParseOptionalValueOption(
+            string[] args,
+            string option,
+            out bool specified,
+            out string value,
+            out string error)
         {
-            for (int i = 1; i < args.Length - 1; i++)
+            specified = false;
+            value = null;
+            error = null;
+            string prefix = option + "=";
+
+            for (int i = 1; i < args.Length; i++)
             {
-                if (string.Equals(args[i], option, StringComparison.OrdinalIgnoreCase))
+                string current = args[i] ?? string.Empty;
+                if (string.Equals(current, option, StringComparison.OrdinalIgnoreCase))
                 {
-                    return args[i + 1];
+                    specified = true;
+                    if (i + 1 >= args.Length)
+                    {
+                        error = "參數 " + option + " 缺少有效值。";
+                        return false;
+                    }
+                    string nextVal = args[i + 1];
+                    if (string.IsNullOrWhiteSpace(nextVal) || nextVal.TrimStart().StartsWith("--", StringComparison.Ordinal))
+                    {
+                        error = "參數 " + option + " 缺少有效值。";
+                        return false;
+                    }
+                    value = nextVal.Trim();
+                    return true;
+                }
+                if (current.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    specified = true;
+                    string inlineVal = current.Substring(prefix.Length);
+                    if (string.IsNullOrWhiteSpace(inlineVal))
+                    {
+                        error = "參數 " + option + " 缺少有效值。";
+                        return false;
+                    }
+                    value = inlineVal.Trim();
+                    return true;
                 }
             }
-            return null;
+            return true;
+        }
+
+        private static string GetOptionValue(string[] args, string option)
+        {
+            bool specified;
+            string value;
+            string error;
+            if (!TryParseOptionalValueOption(args, option, out specified, out value, out error))
+            {
+                throw new ArgumentException(error);
+            }
+            return specified ? value : null;
         }
 
         private static string RequireOptionValue(string[] args, string option)
@@ -365,7 +506,10 @@ namespace KioskSetup
             return val;
         }
 
-        internal static string VerifyAppliedPolicies(EdgePolicySnapshot snap, IList<string> expectedAllowlist)
+        internal static string VerifyAppliedPolicies(
+            EdgePolicySnapshot snap,
+            string requiredLocalRule,
+            IList<string> expectedExternalAllowlist)
         {
             if (snap == null)
             {
@@ -383,7 +527,7 @@ namespace KioskSetup
                 return "Expected URLBlocklist { 1 = * }, got count=" + snap.UrlBlocklist.Count;
             }
 
-            List<string> expected = KioskEdgePolicy.NormalizeAndValidateAllowlist(expectedAllowlist);
+            List<string> expected = KioskEdgePolicy.NormalizeAndValidateAllowlist(requiredLocalRule, expectedExternalAllowlist);
             if (snap.UrlAllowlist.Count != expected.Count)
             {
                 return string.Format("Expected URLAllowlist count={0}, got {1}.", expected.Count, snap.UrlAllowlist.Count);
@@ -425,7 +569,7 @@ namespace KioskSetup
 
         private static void PrintUsage()
         {
-            Console.WriteLine("KioskSetup V1 (net48, x64) — launch with no args for WinForms UI");
+            Console.WriteLine("KioskSetup V1.1 (net48, x64) — launch with no args for WinForms UI");
             Console.WriteLine();
             Console.WriteLine("CLI Commands (diagnostics and emergency removal only):");
             Console.WriteLine("  --help");

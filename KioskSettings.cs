@@ -24,6 +24,26 @@ namespace KioskSetup
         }
     }
 
+    public enum KioskSettingsLoadStatus
+    {
+        NotFound,
+        Valid,
+        Invalid
+    }
+
+    public sealed class KioskSettingsLoadResult
+    {
+        public KioskSettingsLoadStatus Status { get; set; }
+        public KioskSettings Settings { get; set; }
+        public string PersistedHomepageMode { get; set; }
+        public string Error { get; set; }
+
+        public bool IsValid
+        {
+            get { return Status == KioskSettingsLoadStatus.Valid && Settings != null && !string.IsNullOrEmpty(PersistedHomepageMode); }
+        }
+    }
+
     /// <summary>
     /// Editable teacher configuration persisted in settings.json.
     /// Does NOT store administrator passwords, Kiosk SIDs, or authoritative OS Kiosk state.
@@ -32,7 +52,55 @@ namespace KioskSetup
     {
         public const string ModeTemplate = "Template";
         public const string ModeCustomHtml = "CustomHtml";
+        public const string ModeWebsiteDirectory = "WebsiteDirectory";
         public const string DefaultManualAllowEntry = "https://edu.tw";
+
+        public static bool TryParseHomepageMode(string mode, out string normalizedMode)
+        {
+            normalizedMode = null;
+            if (string.IsNullOrWhiteSpace(mode))
+            {
+                return false;
+            }
+            string trimmed = mode.Trim();
+            if (string.Equals(trimmed, ModeTemplate, StringComparison.OrdinalIgnoreCase))
+            {
+                normalizedMode = ModeTemplate;
+                return true;
+            }
+            if (string.Equals(trimmed, ModeCustomHtml, StringComparison.OrdinalIgnoreCase))
+            {
+                normalizedMode = ModeCustomHtml;
+                return true;
+            }
+            if (string.Equals(trimmed, ModeWebsiteDirectory, StringComparison.OrdinalIgnoreCase))
+            {
+                normalizedMode = ModeWebsiteDirectory;
+                return true;
+            }
+            return false;
+        }
+
+        public static string NormalizeHomepageMode(string mode)
+        {
+            string normalized;
+            return TryParseHomepageMode(mode, out normalized) ? normalized : ModeTemplate;
+        }
+
+        public static bool IsTemplateMode(string mode)
+        {
+            return string.Equals(NormalizeHomepageMode(mode), ModeTemplate, StringComparison.Ordinal);
+        }
+
+        public static bool IsCustomHtmlMode(string mode)
+        {
+            return string.Equals(NormalizeHomepageMode(mode), ModeCustomHtml, StringComparison.Ordinal);
+        }
+
+        public static bool IsWebsiteMode(string mode)
+        {
+            return string.Equals(NormalizeHomepageMode(mode), ModeWebsiteDirectory, StringComparison.Ordinal);
+        }
 
         public int SchemaVersion { get; set; }
         public string HomepageMode { get; set; }
@@ -86,22 +154,138 @@ namespace KioskSetup
             return Path.Combine(Path.GetFullPath(kioskDirectory), "settings.json");
         }
 
-        public static KioskSettings Load(string filePath)
+        public static KioskSettingsLoadResult LoadWithStatus(string filePath)
         {
-            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+            KioskSettingsLoadResult result = new KioskSettingsLoadResult();
+            if (string.IsNullOrWhiteSpace(filePath))
             {
-                return CreateDefault();
+                result.Status = KioskSettingsLoadStatus.Invalid;
+                result.Settings = CreateDefault();
+                result.Error = "未指定設定檔路徑。";
+                return result;
             }
 
-            string json = File.ReadAllText(filePath, Encoding.UTF8);
-            JavaScriptSerializer serializer = CreateSerializer();
-            KioskSettings loaded = serializer.Deserialize<KioskSettings>(json);
-            if (loaded == null)
+            if (Directory.Exists(filePath))
             {
-                return CreateDefault();
+                result.Status = KioskSettingsLoadStatus.Invalid;
+                result.Settings = CreateDefault();
+                result.Error = "settings.json 路徑為資料夾而非檔案。";
+                return result;
             }
-            loaded.Normalize();
-            return loaded;
+
+            if (!File.Exists(filePath))
+            {
+                result.Status = KioskSettingsLoadStatus.NotFound;
+                result.Settings = CreateDefault();
+                return result;
+            }
+
+            try
+            {
+                LauncherManager.EnsurePathIsNotReparsePoint(filePath, "設定檔 settings.json");
+                string json = File.ReadAllText(filePath, Encoding.UTF8);
+                if (string.IsNullOrWhiteSpace(json))
+                {
+                    result.Status = KioskSettingsLoadStatus.Invalid;
+                    result.Settings = CreateDefault();
+                    result.Error = "settings.json 內容為空。";
+                    return result;
+                }
+
+                JavaScriptSerializer serializer = CreateSerializer();
+                object rawObj = serializer.DeserializeObject(json);
+                Dictionary<string, object> rawDict = rawObj as Dictionary<string, object>;
+                if (rawDict == null)
+                {
+                    result.Status = KioskSettingsLoadStatus.Invalid;
+                    result.Settings = CreateDefault();
+                    result.Error = "settings.json 格式無效（根節點必須為 JSON 物件）。";
+                    return result;
+                }
+
+                bool foundModeKey = false;
+                object rawModeObj = null;
+                foreach (KeyValuePair<string, object> kv in rawDict)
+                {
+                    if (string.Equals(kv.Key, "HomepageMode", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (foundModeKey)
+                        {
+                            result.Status = KioskSettingsLoadStatus.Invalid;
+                            result.Settings = CreateDefault();
+                            result.Error = "settings.json 包含重複的 HomepageMode 欄位。";
+                            return result;
+                        }
+                        foundModeKey = true;
+                        rawModeObj = kv.Value;
+                    }
+                }
+
+                if (!foundModeKey)
+                {
+                    result.Status = KioskSettingsLoadStatus.Invalid;
+                    result.Settings = CreateDefault();
+                    result.Error = "settings.json 缺少 HomepageMode 欄位。";
+                    return result;
+                }
+
+                string rawModeStr = rawModeObj as string;
+                string validMode;
+                if (rawModeStr == null || !TryParseHomepageMode(rawModeStr, out validMode))
+                {
+                    result.Status = KioskSettingsLoadStatus.Invalid;
+                    result.Settings = CreateDefault();
+                    result.Error = "settings.json 的 HomepageMode 欄位無效（必須為 Template、CustomHtml 或 WebsiteDirectory）。";
+                    return result;
+                }
+
+                KioskSettings loaded = serializer.Deserialize<KioskSettings>(json);
+                if (loaded == null)
+                {
+                    result.Status = KioskSettingsLoadStatus.Invalid;
+                    result.Settings = CreateDefault();
+                    result.Error = "無法解析 settings.json 設定內容。";
+                    return result;
+                }
+
+                loaded.HomepageMode = validMode;
+                loaded.Normalize();
+
+                result.Status = KioskSettingsLoadStatus.Valid;
+                result.Settings = loaded;
+                result.PersistedHomepageMode = validMode;
+                return result;
+            }
+            catch (Exception ex)
+            {
+                result.Status = KioskSettingsLoadStatus.Invalid;
+                result.Settings = CreateDefault();
+                result.Error = ex.Message;
+                return result;
+            }
+        }
+
+        public static KioskSettings Load(string filePath)
+        {
+            KioskSettingsLoadResult res = LoadWithStatus(filePath);
+            if (res.Status == KioskSettingsLoadStatus.Invalid)
+            {
+                throw new InvalidDataException(res.Error ?? "無法讀取有效的 settings.json。");
+            }
+            return res.Settings;
+        }
+
+        public KioskSettings Clone()
+        {
+            JavaScriptSerializer serializer = CreateSerializer();
+            string json = serializer.Serialize(this);
+            KioskSettings copy = serializer.Deserialize<KioskSettings>(json);
+            if (copy == null)
+            {
+                copy = CreateDefault();
+            }
+            copy.Normalize();
+            return copy;
         }
 
         public static void Save(string filePath, KioskSettings settings)
@@ -116,28 +300,24 @@ namespace KioskSetup
             }
 
             settings.Normalize();
-            string dir = Path.GetDirectoryName(Path.GetFullPath(filePath));
+            string fullFilePath = Path.GetFullPath(filePath);
+            string dir = Path.GetDirectoryName(fullFilePath);
             if (!string.IsNullOrEmpty(dir))
             {
+                LauncherManager.EnsurePathIsNotReparsePoint(dir, "設定檔所在目錄");
                 Directory.CreateDirectory(dir);
             }
+            LauncherManager.EnsurePathIsNotReparsePoint(fullFilePath, "設定檔 settings.json");
 
             JavaScriptSerializer serializer = CreateSerializer();
             string json = serializer.Serialize(settings);
-            File.WriteAllText(filePath, FormatJson(json), new UTF8Encoding(false));
+            File.WriteAllText(fullFilePath, FormatJson(json), new UTF8Encoding(false));
         }
 
         public void Normalize()
         {
             SchemaVersion = 1;
-            if (!string.Equals(HomepageMode, ModeCustomHtml, StringComparison.OrdinalIgnoreCase))
-            {
-                HomepageMode = ModeTemplate;
-            }
-            else
-            {
-                HomepageMode = ModeCustomHtml;
-            }
+            HomepageMode = NormalizeHomepageMode(HomepageMode);
 
             if (Title == null) Title = string.Empty;
             if (Subtitle == null) Subtitle = string.Empty;
