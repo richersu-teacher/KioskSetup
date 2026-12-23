@@ -7,9 +7,9 @@ KioskSetup 是一套免費、免安裝的 Windows 11 設定工具，能依照不
 ## 校園應用情境
 
 <p align="center">
-  <a href="pictures/promotion/library.png"><img src="pictures/promotion/library.png" alt="圖書館與公共查詢" width="32%"></a>
-  <a href="pictures/promotion/exhibition.png"><img src="pictures/promotion/exhibition.png" alt="科展與學習成果展示" width="32%"></a>
-  <a href="pictures/promotion/learning.png"><img src="pictures/promotion/learning.png" alt="課堂與數位學習" width="32%"></a>
+  <a href="pictures/promotion/library.webp"><img src="pictures/promotion/library.webp" alt="圖書館與公共查詢" width="32%"></a>
+  <a href="pictures/promotion/exhibition.webp"><img src="pictures/promotion/exhibition.webp" alt="科展與學習成果展示" width="32%"></a>
+  <a href="pictures/promotion/learning.webp"><img src="pictures/promotion/learning.webp" alt="課堂與數位學習" width="32%"></a>
 </p>
 <p align="center">圖書館與公共查詢　｜　科展與學習成果展示　｜　課堂與數位學習</p>
 
