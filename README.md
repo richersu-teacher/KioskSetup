@@ -4,6 +4,15 @@
 
 KioskSetup 是一套免費、免安裝的 Windows 11 設定工具，能依照不同校園需求，將一般電腦設定成**開機自動進入專用瀏覽器**的電腦，**限制使用者瀏覽指定網站**，需要時也可隨時**解除設定、恢復一般 Windows 模式**。
 
+## 校園應用情境
+
+<p align="center">
+  <a href="pictures/promotion/library.png"><img src="pictures/promotion/library.png" alt="圖書館與公共查詢" width="32%"></a>
+  <a href="pictures/promotion/exhibition.png"><img src="pictures/promotion/exhibition.png" alt="科展與學習成果展示" width="32%"></a>
+  <a href="pictures/promotion/learning.png"><img src="pictures/promotion/learning.png" alt="課堂與數位學習" width="32%"></a>
+</p>
+<p align="center">圖書館與公共查詢　｜　科展與學習成果展示　｜　課堂與數位學習</p>
+
 ## 適合哪些校園場合？
 
 - **圖書館查詢電腦**：提供館藏查詢、電子書及學習資源，限制瀏覽無關網站。
@@ -56,7 +65,9 @@ KioskSetup 為**可攜式免安裝**工具，不需要執行安裝程式，下�
 
 ## 下載與快速開始
 
-1. 預定於 [v1.1.0 下載頁面](https://github.com/richersu-teacher/KioskSetup/releases/tag/v1.1.0) 的 **Assets** 提供 **KioskSetup_v1.1.0.zip**。（下載頁面與檔名待正式發布後查證；`Source code (zip)` 是給開發者查看的原始碼。）
+[下載教師圖文快速指南（HTML）](https://raw.githubusercontent.com/richersu-teacher/KioskSetup/main/docs/KioskSetup_%E6%95%99%E5%B8%AB%E5%BF%AB%E9%80%9F%E6%8C%87%E5%8D%97.html)：請在連結上按右鍵選擇「另存連結」，下載後以瀏覽器離線開啟；正式 ZIP 內也附有此指南。
+
+1. 從 [v1.1.0 下載頁面](https://github.com/richersu-teacher/KioskSetup/releases/tag/v1.1.0) 的 **Assets** 下載 **KioskSetup_v1.1.0.zip**。（`Source code (zip)` 是給開發者查看的原始碼。）
 2. 對下載的 ZIP 檔按右鍵選「解壓縮全部」，並保持 `KioskSetup.exe` 與 `KioskSetup.exe.config` 在同一個資料夾內。
 3. 以系統管理員帳號登入 Windows，對 `KioskSetup.exe` 按右鍵選「以系統管理員身分執行」。在「首頁設計」選擇模式及來源，再到「白名單管理」確認要開放的網站。
 4. 首次啟用時，按右下角「套用設定」，選 **D. 完整套用所有設定**，確認摘要後套用；儲存手邊其他工作並依提示重新開機，實際確認自動登入及網站開啟情形。
